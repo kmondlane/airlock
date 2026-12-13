@@ -63,13 +63,17 @@ _rule("phone", "PHONE",
 _rule("ssn", "SSN", r"\b\d{3}-\d{2}-\d{4}\b")
 _rule("card", "CARD", r"\b(?:\d[ \-]?){12,18}\d\b")
 _rule("ipv4", "IP", r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-_rule("home-user", "USER", r"(?:/Users/|/home/|[A-Z]:\\\\?Users\\\\?)([A-Za-z0-9._\-]+)", 1)
+# /Users/me, /home/me, C:\Users\me, C:/Users/me, C:\\Users\\me (JSON-escaped), /c/Users/me (Git Bash)
+_rule("home-user", "USER", r"(?:/Users/|/home/)([A-Za-z0-9._\-]+)", 1)
+# Windows user names can contain spaces ("C:\Users\Alex Doe"): take everything up to the next separator
+_rule("home-user-win", "USER",
+      r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)([^\\/\r\n\t\"'`:*?<>|]+?)(?=\\|/|[\r\n\t\"'`]|$)", 1, re.M)
 
 _NOT_SECRET_VALUES = re.compile(
     r"^(?:\$\{?[\w.]+\}?|process\.env.*|os\.environ.*|getenv.*|env\..*|true|false|null|none|"
     r"undefined|\[\[[A-Z]+_\d+\]\]|<[^>]*>|\*+|x+|\.+|your[_\-].*|changeme|example.*|"
     r"[a-z_]+\(.*|self\..*|this\..*|req\..*|args\..*|config\..*|settings\..*)$", re.I)
-_SKIP_USERS = {"shared", "runner", "user", "username", "me", "you", "name", "<user>", "$user"}
+_SKIP_USERS = {"public", "default", "default user", "all users", "shared", "runner", "user", "username", "me", "you", "name", "<user>", "$user"}
 _SKIP_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255", "255.255.255.0"}
 
 
@@ -112,7 +116,7 @@ def rule_spans(text: str) -> list[Span]:
                 parts = value.split(".")
                 if value in _SKIP_IPS or any(int(p) > 255 for p in parts):
                     continue
-            elif name == "home-user":
+            elif name in ("home-user", "home-user-win"):
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
                     continue
             elif name == "email":
@@ -157,7 +161,7 @@ def load_env_secrets(paths: list[Path]) -> dict[str, str]:
             if f.name.endswith((".example", ".sample", ".template")):
                 continue
             try:
-                lines = f.read_text(errors="ignore").splitlines()
+                lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
             except OSError:
                 continue
             for line in lines:

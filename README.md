@@ -28,6 +28,14 @@ bin/airlock run --identity work -- claude    # terminal 2: Claude Code through i
 the command. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
 the `Authorization` header untouched).
 
+**Windows** (PowerShell or cmd): use `bin\airlock.cmd` in place of `bin/airlock`, for example
+`bin\airlock.cmd serve` and `bin\airlock.cmd run --identity work -- claude`. From Git Bash,
+`bin/airlock` works too. On Windows `run` starts the command as a child, waits for it, and
+returns its exit code, so arguments with spaces stay whole. Paths in the config can be written
+as `C:\\Users\\you\\code\\acme`, `C:/Users/you/code/acme` or `~/code/acme`; matching ignores case and
+slash direction. Cross-identity alerts show as a Windows toast (with a tray balloon fallback),
+and output is UTF-8 safe on older consoles.
+
 Configure identities in `~/.airlock/config.json` (see `demo/airlock.config.json`):
 
 ```json
@@ -96,6 +104,10 @@ never sent, not even masked.
   model). They check no private value crosses the wire, answers are rebuilt, secrets stay out
   of tool calls, model failure refuses requests, work passages are blocked in personal
   sessions, note-taker crossings are flagged, and the audit log holds no raw values.
+- `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
+  arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
+  command (text passed only through environment variables), the `.cmd` launcher, and a
+  cp1252 console.
 
 ## Threat model and limits (be honest on stage)
 

@@ -50,7 +50,7 @@ def _cloud(question: str, upstream: str, model: str) -> str:
 def run(engine: Engine, question: str, files: list[str], upstream: str, model: str, yes: bool) -> None:
     if engine.lm is None:
         sys.exit("airlock ask needs the local model (Ollama). It is what writes the small question.")
-    context = "\n\n".join(f"--- {f}\n{Path(f).read_text(errors='ignore')}" for f in files)
+    context = "\n\n".join(f"--- {f}\n{Path(f).read_text(encoding='utf-8', errors='ignore')}" for f in files)
     try:
         small = _local_chat(engine, _MINIMIZE, f"QUESTION:\n{question}\n\nPRIVATE CONTEXT:\n{context}")
     except Exception as e:

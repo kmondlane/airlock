@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .osutil import norm_path, path_within
+
 HOME = Path(os.environ.get("AIRLOCK_HOME", "~/.airlock")).expanduser()
 
 DEFAULT_CONFIG = {
@@ -64,9 +66,8 @@ class Config:
         best, best_len = None, -1
         for ident in self.identities.values():
             for p in ident.paths:
-                p = str(Path(p).expanduser())
-                if (cwd == p or cwd.startswith(p.rstrip("/") + "/")) and len(p) > best_len:
-                    best, best_len = ident.name, len(p)
+                if path_within(cwd, p) and len(norm_path(p)) > best_len:
+                    best, best_len = ident.name, len(norm_path(p))
         return best
 
 
@@ -81,7 +82,7 @@ def load(path: str | None = None) -> Config:
     p = Path(path).expanduser() if path else HOME / "config.json"
     raw = dict(DEFAULT_CONFIG)
     if p.exists():
-        raw = _merge(DEFAULT_CONFIG, json.loads(p.read_text()))
+        raw = _merge(DEFAULT_CONFIG, json.loads(p.read_text(encoding="utf-8-sig")))
     idents = {}
     for name, spec in raw["identities"].items():
         ident = Identity(name, **{k: v for k, v in spec.items() if k in ("paths", "denylist", "accounts")})
