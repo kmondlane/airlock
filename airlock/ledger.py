@@ -1,0 +1,124 @@
+"""Provenance ledger: which identity each private detail and passage was seen in.
+
+Stores only keyed hashes (HMAC-SHA256 with a local key), never the raw values,
+so the ledger itself is not a second copy of your secrets. Used to flag
+cross-contamination between identities (work vs personal), live and afterwards.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SHINGLE_WORDS = 8
+_WORD = re.compile(r"[a-z0-9@._'\-]+")
+# harness-generated wrappers (Claude Code): not the user's own context
+_REMINDER = re.compile(r"<(system-reminder|tools-used-before-summary|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>", re.S)
+
+
+def _key(home: Path) -> bytes:
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kf = home / "key"
+    if not kf.exists():
+        fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(os.urandom(32))
+    return kf.read_bytes()
+
+
+class Ledger:
+    def __init__(self, home: Path):
+        self.home = home
+        self.key = _key(home)
+        self.db = sqlite3.connect(home / "ledger.db", check_same_thread=False)
+        self.lock = threading.Lock()
+        with self.lock:
+            self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS entities (fp TEXT, type TEXT, identity TEXT, source TEXT,
+                first_seen REAL, last_seen REAL, hits INTEGER, PRIMARY KEY (fp, identity));
+            CREATE TABLE IF NOT EXISTS shingles (h TEXT, identity TEXT, source TEXT, first_seen REAL,
+                PRIMARY KEY (h, identity));
+            CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, detail TEXT, from_identity TEXT,
+                to_identity TEXT, via TEXT, action TEXT);
+            """)
+            self.db.commit()
+
+    # -- fingerprints
+    def fp(self, value: str) -> str:
+        return hmac.new(self.key, value.strip().lower().encode(), hashlib.sha256).hexdigest()[:24]
+
+    def shingles(self, text: str) -> set[str]:
+        words = _WORD.findall(_REMINDER.sub(" ", text).lower())
+        out = set()
+        for i in range(0, max(0, len(words) - SHINGLE_WORDS + 1)):
+            g = " ".join(words[i:i + SHINGLE_WORDS])
+            out.add(hmac.new(self.key, g.encode(), hashlib.sha256).hexdigest()[:16])
+        return out
+
+    # -- queries and records
+    def entity_owners(self, fp: str, exclude: str) -> list[str]:
+        with self.lock:
+            rows = self.db.execute("SELECT identity FROM entities WHERE fp=? AND identity!=?",
+                                   (fp, exclude)).fetchall()
+        return [r[0] for r in rows]
+
+    def record_entity(self, fp: str, typ: str, identity: str, source: str) -> None:
+        now = time.time()
+        with self.lock:
+            self.db.execute("""INSERT INTO entities VALUES (?,?,?,?,?,?,1)
+                ON CONFLICT(fp, identity) DO UPDATE SET last_seen=excluded.last_seen, hits=hits+1""",
+                            (fp, typ, identity, source, now, now))
+            self.db.commit()
+
+    def shingle_overlap(self, hs: set[str], exclude: str) -> dict[str, int]:
+        if not hs:
+            return {}
+        counts: dict[str, int] = {}
+        hl = list(hs)
+        with self.lock:
+            for i in range(0, len(hl), 500):
+                part = hl[i:i + 500]
+                q = (f"SELECT identity, COUNT(*) FROM shingles WHERE identity NOT IN (?, '_common') "
+                     f"AND h IN ({','.join('?' * len(part))}) "
+                     f"AND h NOT IN (SELECT h FROM shingles WHERE identity='_common') GROUP BY identity")
+                for ident, n in self.db.execute(q, [exclude, *part]):
+                    counts[ident] = counts.get(ident, 0) + n
+        return counts
+
+    def record_shingles(self, hs: set[str], identity: str, source: str) -> None:
+        now = time.time()
+        with self.lock:
+            self.db.executemany("INSERT OR IGNORE INTO shingles VALUES (?,?,?,?)",
+                                [(h, identity, source, now) for h in hs])
+            self.db.commit()
+
+    def add_event(self, kind: str, detail: str, from_identity: str, to_identity: str, via: str, action: str) -> None:
+        with self.lock:
+            self.db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+                            (time.time(), kind, detail, from_identity, to_identity, via, action))
+            self.db.commit()
+
+    def events(self, since: float = 0) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM events WHERE ts>=? ORDER BY ts", (since,)).fetchall()
+        keys = ["ts", "kind", "detail", "from_identity", "to_identity", "via", "action"]
+        return [dict(zip(keys, r)) for r in rows]
+
+    def shared_entities(self) -> list[dict]:
+        """Every fingerprint seen under more than one identity, for the after-the-fact review."""
+        with self.lock:
+            rows = self.db.execute("""SELECT fp, type, GROUP_CONCAT(identity || ':' || source, ', '),
+                MIN(first_seen), MAX(last_seen) FROM entities GROUP BY fp HAVING COUNT(DISTINCT identity) > 1
+                ORDER BY MAX(last_seen) DESC""").fetchall()
+        return [{"fp": r[0], "type": r[1], "seen_in": r[2], "first": r[3], "last": r[4]} for r in rows]
+
+
+def append_audit(home: Path, entry: dict) -> None:
+    with open(home / "audit.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")

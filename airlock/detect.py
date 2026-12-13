@@ -1,0 +1,296 @@
+"""Detectors: deterministic rules first, then an optional local model.
+
+Everything here runs on the user's machine. Nothing in this module talks to a
+remote service; the only network call is to the local model URL from config,
+and config refuses a non-loopback local model unless told otherwise.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import threading
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+# Types whose real value must never be put back into a tool call the remote
+# model asked for (a prompt-injected model could otherwise exfiltrate them).
+SECRET_TYPES = {"SECRET", "KEY", "PASSWORD", "TOKEN", "CARD", "SSN"}
+
+
+@dataclass
+class Span:
+    start: int
+    end: int
+    type: str
+    value: str
+    source: str  # rule name, "env", "deny:<identity>", "llm", "vault"
+    owner: str | None = None  # identity that owns this value, if known
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start
+
+
+# ---------------------------------------------------------------- rules
+_RULES: list[tuple[str, str, re.Pattern, int]] = []
+
+
+def _rule(name: str, typ: str, pattern: str, group: int = 0, flags: int = 0) -> None:
+    _RULES.append((name, typ, re.compile(pattern, flags), group))
+
+
+_rule("anthropic-key", "KEY", r"sk-ant-[A-Za-z0-9_\-]{20,}")
+_rule("openai-key", "KEY", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")
+_rule("stripe-key", "KEY", r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}")
+_rule("aws-access-key", "KEY", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+_rule("github-token", "TOKEN", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")
+_rule("slack-token", "TOKEN", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")
+_rule("google-api-key", "KEY", r"\bAIza[0-9A-Za-z_\-]{35}")
+_rule("jwt", "TOKEN", r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")
+_rule("private-key", "KEY",
+      r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+_rule("url-password", "PASSWORD", r"\b[a-z][a-z0-9+.\-]*://[^\s:/@]+:([^\s@/]{3,})@", 1, re.I)
+_rule("assigned-secret", "SECRET",
+      r"(?i)\b[\w.\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
+      r"private[_\-]?key|client[_\-]?secret|auth)[\w.\-]*[\"']?\s*[:=]\s*[\"']?"
+      r"([^\s\"'`,;)}\]]{8,})", 1)
+_rule("email", "EMAIL", r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_rule("phone", "PHONE",
+      r"(?<![\w.])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w.])")
+_rule("ssn", "SSN", r"\b\d{3}-\d{2}-\d{4}\b")
+_rule("card", "CARD", r"\b(?:\d[ \-]?){12,18}\d\b")
+_rule("ipv4", "IP", r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_rule("home-user", "USER", r"(?:/Users/|/home/|[A-Z]:\\\\?Users\\\\?)([A-Za-z0-9._\-]+)", 1)
+
+_NOT_SECRET_VALUES = re.compile(
+    r"^(?:\$\{?[\w.]+\}?|process\.env.*|os\.environ.*|getenv.*|env\..*|true|false|null|none|"
+    r"undefined|\[\[[A-Z]+_\d+\]\]|<[^>]*>|\*+|x+|\.+|your[_\-].*|changeme|example.*|"
+    r"[a-z_]+\(.*|self\..*|this\..*|req\..*|args\..*|config\..*|settings\..*)$", re.I)
+_SKIP_USERS = {"shared", "runner", "user", "username", "me", "you", "name", "<user>", "$user"}
+_SKIP_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255", "255.255.255.0"}
+
+
+def _luhn(digits: str) -> bool:
+    total, alt = 0, False
+    for ch in reversed(digits):
+        d = int(ch)
+        if alt:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+        alt = not alt
+    return total % 10 == 0
+
+
+def _entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    counts = {c: s.count(c) for c in set(s)}
+    return -sum(n / len(s) * math.log2(n / len(s)) for n in counts.values())
+
+
+def rule_spans(text: str) -> list[Span]:
+    out: list[Span] = []
+    for name, typ, pat, group in _RULES:
+        for m in pat.finditer(text):
+            value = m.group(group)
+            if not value:
+                continue
+            start, end = m.span(group)
+            if name == "assigned-secret":
+                if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5:
+                    continue
+            elif name == "card":
+                digits = re.sub(r"\D", "", value)
+                if not (13 <= len(digits) <= 19 and _luhn(digits)):
+                    continue
+            elif name == "ipv4":
+                parts = value.split(".")
+                if value in _SKIP_IPS or any(int(p) > 255 for p in parts):
+                    continue
+            elif name == "home-user":
+                if value.lower() in _SKIP_USERS or value.startswith("[["):
+                    continue
+            elif name == "email":
+                if value.lower().startswith(("noreply@", "no-reply@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
+                    continue
+            out.append(Span(start, end, typ, value, name))
+    return out
+
+
+def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -> list[Span]:
+    """Exact matches of known values. literals: value -> (type, source, owner)."""
+    out: list[Span] = []
+    if not literals:
+        return out
+    lower = text.lower()
+    for value, (typ, source, owner) in literals.items():
+        if len(value) < 3:
+            continue
+        needle = value.lower() if source.startswith("deny") else value
+        hay = lower if source.startswith("deny") else text
+        i = hay.find(needle)
+        while i != -1:
+            j = i + len(needle)
+            # whole-word only for denylist terms
+            if source.startswith("deny") and (
+                (i > 0 and hay[i - 1].isalnum()) or (j < len(hay) and hay[j].isalnum())
+            ):
+                i = hay.find(needle, i + 1)
+                continue
+            out.append(Span(i, j, typ, text[i:j] if source.startswith("deny") else value, source, owner))
+            i = hay.find(needle, j)
+    return out
+
+
+def load_env_secrets(paths: list[Path]) -> dict[str, str]:
+    """Read values from .env style files. Returns value -> variable name."""
+    found: dict[str, str] = {}
+    for root in paths:
+        root = Path(root).expanduser()
+        files = [root] if root.is_file() else sorted(root.glob(".env*")) if root.is_dir() else []
+        for f in files:
+            if f.name.endswith((".example", ".sample", ".template")):
+                continue
+            try:
+                lines = f.read_text(errors="ignore").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.replace("export ", "").strip()
+                v = v.strip().strip("\"'")
+                if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
+                        and v.lower() not in {"localhost", "development", "production", "staging"}:
+                    found[v] = k
+    return found
+
+
+# ---------------------------------------------------------------- local model
+class LocalModelError(Exception):
+    pass
+
+
+_LLM_PROMPT = """You are a privacy filter running on the user's own computer.
+Find every substring in the TEXT that is private and must not be sent to a cloud AI:
+- names of real people (PERSON)
+- names of companies, clients, customers or internal projects (ORG)
+- street addresses (ADDRESS)
+- account, customer, invoice or case numbers, and anything else confidential (OTHER)
+Do NOT list programming keywords, public library or product names, file names, or generic words.
+Copy each substring exactly as it appears in the TEXT.
+Answer with JSON only, in this shape: {"private": [{"text": "...", "type": "PERSON"}], "unsure": false}
+Set "unsure" to true if you cannot tell whether the TEXT holds private details."""
+
+_LLM_TYPES = {"PERSON", "ORG", "ADDRESS", "OTHER"}
+_STOP = {"the", "and", "user", "admin", "test", "example", "true", "false", "null", "none",
+         "claude", "anthropic", "openai", "python", "javascript", "github", "google", "json"}
+
+
+class LocalModel:
+    """Calls an OpenAI-compatible chat endpoint on localhost (Ollama, llama.cpp, LM Studio)."""
+
+    def __init__(self, url: str, model: str, timeout: float = 90.0, chunk_chars: int = 1500):
+        self.url = url
+        self.model = model
+        self.timeout = timeout
+        self.chunk_chars = chunk_chars
+        self._cache: dict[str, list[tuple[str, str]]] = {}
+        self._lock = threading.Lock()
+        self.calls = 0
+
+    def _chunks(self, text: str) -> list[str]:
+        chunks, cur = [], ""
+        for line in text.splitlines(keepends=True):
+            while len(line) > self.chunk_chars:
+                if cur:
+                    chunks.append(cur)
+                    cur = ""
+                chunks.append(line[: self.chunk_chars])
+                line = line[self.chunk_chars:]
+            if len(cur) + len(line) > self.chunk_chars:
+                chunks.append(cur)
+                cur = ""
+            cur += line
+        if cur:
+            chunks.append(cur)
+        return chunks
+
+    def _ask(self, chunk: str) -> list[tuple[str, str]]:
+        key = hashlib.sha256(chunk.encode()).hexdigest()
+        with self._lock:
+            if key in self._cache:
+                return self._cache[key]
+        body = json.dumps({
+            "model": self.model,
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": _LLM_PROMPT},
+                {"role": "user", "content": "TEXT:\n" + chunk},
+            ],
+        }).encode()
+        req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                payload = json.loads(r.read())
+            content = payload["choices"][0]["message"]["content"]
+            data = json.loads(content)
+        except Exception as e:  # fail closed: caller decides
+            raise LocalModelError(f"local model failed: {type(e).__name__}: {e}") from e
+        self.calls += 1
+        if not isinstance(data, dict) or not isinstance(data.get("private", []), list):
+            raise LocalModelError("local model returned an unexpected shape")
+        if data.get("unsure") is True:
+            raise LocalModelError("local model said it was unsure")
+        items: list[tuple[str, str]] = []
+        for it in data.get("private", []):
+            if not isinstance(it, dict):
+                continue
+            t, typ = str(it.get("text", "")).strip(), str(it.get("type", "OTHER")).upper()
+            if typ not in _LLM_TYPES:
+                typ = "OTHER"
+            # only keep substrings that really occur; drop junk
+            if len(t) < 3 or t.lower() in _STOP or t not in chunk or t.startswith("[["):
+                continue
+            if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in t):
+                continue
+            items.append((t, typ))
+        with self._lock:
+            self._cache[key] = items
+        return items
+
+    def spans(self, text: str) -> list[Span]:
+        out: list[Span] = []
+        found: dict[str, str] = {}
+        for chunk in self._chunks(text):
+            if not chunk.strip():
+                continue
+            for t, typ in self._ask(chunk):
+                found[t] = typ
+        for t, typ in found.items():
+            i = text.find(t)
+            while i != -1:
+                out.append(Span(i, i + len(t), typ, t, "llm"))
+                i = text.find(t, i + len(t))
+        return out
+
+
+def resolve(spans: list[Span]) -> list[Span]:
+    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones."""
+    rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.start)  # noqa: E731
+    chosen: list[Span] = []
+    taken: list[tuple[int, int]] = []
+    for s in sorted(spans, key=rank):
+        if any(s.start < e and b < s.end for b, e in taken):
+            continue
+        chosen.append(s)
+        taken.append((s.start, s.end))
+    return sorted(chosen, key=lambda s: s.start)

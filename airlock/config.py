@@ -1,0 +1,97 @@
+"""Config: identities (work, personal, ...), the local model, and policies."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlparse
+
+HOME = Path(os.environ.get("AIRLOCK_HOME", "~/.airlock")).expanduser()
+
+DEFAULT_CONFIG = {
+    "default_identity": "personal",
+    "identities": {
+        "work": {"paths": [], "denylist": [], "accounts": []},
+        "personal": {"paths": [], "denylist": [], "accounts": []},
+    },
+    "local_model": {
+        "enabled": True,
+        "url": "http://127.0.0.1:11434/v1/chat/completions",
+        "model": "qwen2.5:3b",
+        "timeout": 90,
+    },
+    # strict: block the request when the local model fails or is unsure
+    "fail_closed": True,
+    # block | warn : what to do when one identity's private details show up in another
+    "on_cross_identity": "block",
+    # image and PDF blocks can't be scanned as text: drop them unless allowed
+    "allow_images": False,
+    # tools whose inputs may get real (non-secret) values put back; everything else
+    # keeps the placeholders. Secrets are never put back into tool calls.
+    "rehydrate_tools": ["Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Glob", "Grep"],
+    # extra .env files or folders to read secret values from
+    "env_paths": [],
+    # 8-word overlap blocks needed before a passage counts as shared context
+    "shingle_threshold": 5,
+    "desktop_notifications": True,
+}
+
+
+@dataclass
+class Identity:
+    name: str
+    paths: list[str] = field(default_factory=list)
+    denylist: list[str] = field(default_factory=list)
+    accounts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Config:
+    raw: dict
+    identities: dict[str, Identity]
+    path: Path | None = None
+
+    def __getattr__(self, item):
+        try:
+            return self.raw[item]
+        except KeyError:
+            raise AttributeError(item) from None
+
+    def identity_for_path(self, cwd: str | None) -> str | None:
+        if not cwd:
+            return None
+        best, best_len = None, -1
+        for ident in self.identities.values():
+            for p in ident.paths:
+                p = str(Path(p).expanduser())
+                if (cwd == p or cwd.startswith(p.rstrip("/") + "/")) and len(p) > best_len:
+                    best, best_len = ident.name, len(p)
+        return best
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    out = dict(base)
+    for k, v in extra.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "identities" else v
+    return out
+
+
+def load(path: str | None = None) -> Config:
+    p = Path(path).expanduser() if path else HOME / "config.json"
+    raw = dict(DEFAULT_CONFIG)
+    if p.exists():
+        raw = _merge(DEFAULT_CONFIG, json.loads(p.read_text()))
+    idents = {}
+    for name, spec in raw["identities"].items():
+        ident = Identity(name, **{k: v for k, v in spec.items() if k in ("paths", "denylist", "accounts")})
+        # relative paths are taken from the folder you start airlock in
+        ident.paths = [str(Path(x).expanduser().resolve()) for x in ident.paths]
+        idents[name] = ident
+    raw["env_paths"] = [str(Path(x).expanduser().resolve()) for x in raw.get("env_paths", [])]
+    lm = raw["local_model"]
+    host = urlparse(lm["url"]).hostname or ""
+    if lm.get("enabled") and host not in ("127.0.0.1", "localhost", "::1") and not lm.get("allow_remote"):
+        raise SystemExit(f"airlock: local_model.url points at {host!r}, which is not this machine. "
+                         "Set local_model.allow_remote only if you really mean it.")
+    return Config(raw=raw, identities=idents, path=p if p.exists() else None)

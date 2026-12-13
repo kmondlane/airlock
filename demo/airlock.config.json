@@ -1,0 +1,19 @@
+{
+  "default_identity": "personal",
+  "identities": {
+    "work": {
+      "paths": ["./demo/work-repo"],
+      "denylist": ["Northwind Health", "Project Bluefin", "Bluefin"],
+      "accounts": ["alex@acme-consulting.example"]
+    },
+    "personal": {
+      "paths": ["./demo/personal-repo"],
+      "denylist": [],
+      "accounts": ["alex.personal@mail.example"]
+    }
+  },
+  "local_model": {"enabled": true, "url": "http://127.0.0.1:11434/v1/chat/completions", "model": "qwen2.5:3b"},
+  "fail_closed": true,
+  "on_cross_identity": "block",
+  "env_paths": ["./demo/work-repo"]
+}

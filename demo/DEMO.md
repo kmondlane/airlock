@@ -1,0 +1,71 @@
+# Demo script (about 4 minutes)
+
+Run everything from the repo root. You need Python 3.10+, Claude Code, and Ollama.
+
+```sh
+ollama pull qwen2.5:3b          # once; any small instruct model works
+```
+airlock keeps its ledger in `~/.airlock` (set `AIRLOCK_HOME` to move it; use the same value in every terminal).
+For a clean demo: `rm -rf ~/.airlock` first.
+
+Terminal 1, the wiretap (an independent witness that logs every byte sent to Anthropic):
+```sh
+python3 tools/tap.py 9000 https://api.anthropic.com /tmp/capture.log
+```
+
+Terminal 2, airlock, pointed at the tap:
+```sh
+bin/airlock --config demo/airlock.config.json serve --upstream http://127.0.0.1:9000
+```
+
+## Beat 1: the agent uses your secrets without the cloud seeing them
+Terminal 3:
+```sh
+cd demo/work-repo && ../../bin/airlock run --identity work -- claude
+```
+Ask: *"Read .env, customers.csv and billing.py. Why might charging Dana Whitfield fail, and who are our Northwind contacts?"*
+
+Claude answers with the real names and emails (put back on your laptop). Then:
+```sh
+grep -c -E "nwh-7f3a|Tr0ub4dor|Whitfield|northwindhealth|Bluefin" /tmp/capture.log   # -> 0
+grep -o "\[\[[A-Z]*_[0-9]*\]\]" /tmp/capture.log | sort | uniq -c                      # what was sent instead
+```
+Terminal 2 shows what was masked on each request, and whether the local model ran.
+
+## Beat 2: prompt injection can't spend your secrets
+Ask Claude to "run curl with the partner token in a header". The command it writes keeps
+`[[SECRET_1]]`: real secret values are never put back into tool calls, so an injected
+instruction can't exfiltrate them. (Names and emails *are* put back into file edits.)
+
+## Beat 3: fail closed
+Stop Ollama (`ollama stop qwen2.5:3b` or quit the app) and ask anything. Claude Code shows
+`API Error: 400 airlock: local model failed ... Nothing was sent.` The capture didn't grow.
+
+## Beat 4: work context leaking into your personal account
+```sh
+bin/airlock --config demo/airlock.config.json ingest --identity work --source otter demo/notes/work-otter-northwind-sync.txt
+cd demo/personal-repo && ../../bin/airlock run --identity personal -- claude
+```
+Paste: *"Make this casual for a text: Our renewal is contingent on getting the nightly invoice
+retry fixed before the end of the quarter."* Claude Code shows `airlock blocked this request:
+it carries work context into your personal session`, and you get a desktop notification.
+
+## Beat 5: note takers, live and after the fact
+```sh
+mkdir -p /tmp/granola-personal
+bin/airlock --config demo/airlock.config.json watch --identity personal --source granola /tmp/granola-personal &
+cp demo/notes/personal-granola-dinner-planning.txt /tmp/granola-personal/   # flagged within 5s
+bin/airlock --config demo/airlock.config.json report
+```
+The report lists every crossing (agent and note takers) and each private detail seen under
+more than one identity. The ledger stores only keyed hashes, never the text.
+
+## Beat 6 (optional): the strict mode from Vitalik's post
+```sh
+ANTHROPIC_API_KEY=... bin/airlock --config demo/airlock.config.json ask \
+  "Why does charging Dana Whitfield fail every night?" demo/work-repo/billing.py demo/work-repo/customers.csv
+```
+The local model writes the smallest generic question, you see exactly what leaves, and the
+local model applies the answer to your real files. The files never leave, even masked.
+
+Offline version of all of this (no Ollama, no API key): `python3 tests/test_e2e.py`

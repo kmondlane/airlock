@@ -1,0 +1,4 @@
+Otter.ai transcript - Northwind Health weekly sync (work account)
+Dana Whitfield: The board approved the Bluefin rollout for March, but keep it quiet until the press release on the 14th.
+Marcus Oyelaran: Our renewal is contingent on getting the nightly invoice retry fixed before the end of the quarter.
+Alex: Understood, we will ship the retry job behind a flag and share the runbook with your on-call team next week.

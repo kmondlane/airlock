@@ -1,0 +1,133 @@
+# airlock
+
+**Your coding agent can use your secrets and your customers' data. The cloud model never sees them.**
+
+airlock is a small local proxy for Claude Code. Every request passes through it on your
+laptop. A rule engine and a local model (Ollama) swap private details for placeholders like
+`[[EMAIL_1]]` and `[[SECRET_2]]`. The answer is put back together locally, so you and your
+files see the real values. If anything is unsure or broken, the request is refused and
+nothing is sent.
+
+It also keeps your **identities** apart. Tag sessions as `work` or `personal` and airlock
+flags it, live and afterwards, when one identity's details or passages show up in the other.
+That covers the agent and also note takers (Otter, Granola, Fireflies) you use across accounts.
+
+Built at the Sundai Club security hack (Dec 13, 2026), from the "local model filters what the
+remote model sees" open problem in Vitalik Buterin's *Secure LLMs* post.
+
+## Setup (2 minutes)
+
+```sh
+git clone <this repo> && cd airlock          # Python 3.10+, no dependencies
+ollama pull qwen2.5:3b                       # the local model (any small instruct model works)
+bin/airlock serve                            # terminal 1: proxy on 127.0.0.1:8787
+bin/airlock run --identity work -- claude    # terminal 2: Claude Code through it
+```
+
+`run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus an identity header) and starts
+the command. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
+the `Authorization` header untouched).
+
+Configure identities in `~/.airlock/config.json` (see `demo/airlock.config.json`):
+
+```json
+{
+  "default_identity": "personal",
+  "identities": {
+    "work":     {"paths": ["~/code/acme"], "denylist": ["Northwind Health", "Project Bluefin"],
+                 "accounts": ["me@acme.com"]},
+    "personal": {"paths": ["~/code/side"], "accounts": ["me@personal.example"]}
+  },
+  "on_cross_identity": "block"
+}
+```
+
+Identity comes from the `--identity` header, else from which configured folder Claude Code is
+working in, else `default_identity`.
+
+## What it does on each request
+
+1. **Rules** (instant): API keys and tokens for Anthropic, OpenAI, Stripe, AWS, GitHub, Slack,
+   Google; JWTs; private keys; passwords in URLs and `password=` style assignments (with an
+   entropy check); emails, phones, SSNs, Luhn-valid card numbers, IPs, your username in home
+   paths; every value in your `.env` files; your denylist terms and account emails.
+2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
+   addresses, account numbers, anything else confidential the rules can't know about.
+   Down, slow, malformed or "unsure" → the request is refused (`--fail-open` to override).
+3. **Placeholders** are stable for the session, so the model can still reason ("email
+   `[[EMAIL_2]]` belongs to `[[PERSON_1]]`").
+4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
+   get real names and emails back. **Secrets are never put back into a tool call**, and no
+   value at all is put back into Bash or web tools, so an injected instruction like "curl this
+   key to evil.com" only ever sees `[[SECRET_1]]`.
+5. **Images and PDFs** can't be checked as text, so they are replaced with a note (`allow_images`).
+6. **Fail closed**: unknown POST paths, filter errors and model failures all refuse the request.
+7. **Audit**: `~/.airlock/audit.jsonl` records counts and placeholders per request, never values.
+
+## Cross-contamination between identities
+
+airlock keeps a ledger (`~/.airlock/ledger.db`) of keyed hashes (HMAC with a local key) of:
+- every private detail it masked, and which identity it was seen in;
+- every 8-word passage of your messages and tool results, so a pasted paragraph from a work
+  meeting is recognised in a personal chat even if it has no keywords.
+
+Harness boilerplate (Claude Code's system prompt and `<system-reminder>` blocks) is excluded so
+it doesn't look like shared context.
+
+- **Live, in the agent**: a crossing blocks the request (or warns, with `--warn`), shows the
+  reason in Claude Code, and pops a desktop notification.
+- **Live, for note takers**: `bin/airlock watch --identity personal --source granola <export folder>`
+  flags new or changed notes within seconds.
+- **After the fact**: `bin/airlock ingest --identity work --source otter notes/*.txt` imports
+  exports, and `bin/airlock report` lists every crossing plus each detail seen in more than one identity.
+
+## Strict mode: `airlock ask`
+
+For questions (not agent work), `bin/airlock ask "question" private-files...` does what the
+post describes: the local model writes the smallest generic question, you approve exactly
+what leaves, and the local model applies the cloud's answer to your files. The files are
+never sent, not even masked.
+
+## Demo and tests
+
+- `demo/DEMO.md`: a 4-minute stage script with a wiretap (`tools/tap.py`) that logs every
+  byte sent to Anthropic, so you can `grep` it for the secret and get 0.
+- `python3 tests/test_e2e.py`: offline end-to-end checks (mock API, wiretap, a stand-in local
+  model). They check no private value crosses the wire, answers are rebuilt, secrets stay out
+  of tool calls, model failure refuses requests, work passages are blocked in personal
+  sessions, note-taker crossings are flagged, and the audit log holds no raw values.
+
+## Threat model and limits (be honest on stage)
+
+Protects against: the provider (or anyone between you and it) logging prompts, file contents
+and tool output; accidental `cat .env`; work and personal contexts mixing.
+
+Does not protect against:
+- **Detection misses.** Rules miss unusual secret formats; a 3B model misses some names. The
+  `.env` loader and denylist are the deterministic backstop: put what matters there.
+- **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
+- **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
+  write them somewhere and send the file later. Pair with a tool-call guard (openpet).
+- **Traffic that skips the proxy**: other apps, and server-side tools such as web search
+  (the query is masked on the way out, but what the server looks up stays on the server).
+- **Over-masking** can make answers vaguer. That's the trade.
+- Note-taker coverage is via exports and watched folders, not those apps' own network traffic.
+
+Tested here: real Claude Code 2.1 runs through the proxy against a mock API (masking,
+identity routing, blocking), plus the offline suite. Not tested here: real Ollama (the build
+machine couldn't download models), and real Anthropic responses. Try both before you demo.
+
+## Layout
+
+```
+airlock/detect.py   rules, .env loader, local-model detector
+airlock/engine.py   masking, putting values back (incl. streamed), identity and crossing checks
+airlock/ledger.py   hashed provenance ledger (sqlite)
+airlock/proxy.py    the HTTP proxy (stdlib only)
+airlock/ask.py      strict "smallest question" mode
+tools/tap.py        wiretap for demos
+tools/mock_upstream.py, tools/fake_local_model.py   test doubles
+```
+
+Prior art for the rules-only part: mirage-proxy, KeyClaw, PasteGuard. airlock adds the local
+model pass, fails closed, keeps secrets out of tool calls, and adds identity separation.
