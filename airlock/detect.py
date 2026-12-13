@@ -97,14 +97,21 @@ def _entropy(s: str) -> float:
     return -sum(n / len(s) * math.log2(n / len(s)) for n in counts.values())
 
 
+_PLACEHOLDER = re.compile(r"\[\[[A-Z]+_\d+\]\]")
+
+
 def rule_spans(text: str) -> list[Span]:
     out: list[Span] = []
+    # never re-mask our own placeholders (e.g. the digits in [[PHONE_12]])
+    held = [m.span() for m in _PLACEHOLDER.finditer(text)]
     for name, typ, pat, group in _RULES:
         for m in pat.finditer(text):
             value = m.group(group)
             if not value:
                 continue
             start, end = m.span(group)
+            if any(start < he and hs < end for hs, he in held):
+                continue
             if name == "assigned-secret":
                 if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5:
                     continue
@@ -188,6 +195,8 @@ Find every substring in the TEXT that is private and must not be sent to a cloud
 - names of companies, clients, customers or internal projects (ORG)
 - street addresses (ADDRESS)
 - account, customer, invoice or case numbers, and anything else confidential (OTHER)
+In CSV files, tables and lists, check every row and every column: a name in a row is a PERSON
+even with no sentence around it, and each row can hold several private values.
 Do NOT list programming keywords, public library or product names, file names, or generic words.
 Copy each substring exactly as it appears in the TEXT.
 Answer with JSON only, in this shape: {"private": [{"text": "...", "type": "PERSON"}], "unsure": false}
