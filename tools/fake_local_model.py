@@ -5,7 +5,18 @@ a crude rule (runs of capitalised words). Use real Ollama for anything real.
   python3 tools/fake_local_model.py 11434
 """
 import json, re, sys
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class _Server(ThreadingHTTPServer):
+    """Skips the reverse-DNS lookup in HTTPServer.server_bind, which can stall startup for
+    half a minute on macOS before the port starts listening."""
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 NAME = re.compile(r"\b([A-Z][a-z]+(?: [A-Z][a-z]+){1,2})\b")
 SKIP = {"Primary Working", "Claude Code", "The User", "Thank You"}
@@ -39,4 +50,4 @@ class H(BaseHTTPRequestHandler):
 
 
 port = int([a for a in sys.argv[1:] if a.isdigit()][0]) if any(a.isdigit() for a in sys.argv[1:]) else 11434
-ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+_Server(("127.0.0.1", port), H).serve_forever()

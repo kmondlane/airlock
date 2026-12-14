@@ -13,7 +13,18 @@ import socket
 import sys
 import time
 import traceback
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class _Server(ThreadingHTTPServer):
+    """Skips the reverse-DNS lookup in HTTPServer.server_bind, which can stall startup for
+    half a minute on macOS before the port starts listening."""
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 from urllib.parse import urlparse
 
 from .engine import Blocked, Engine, SSERewriter
@@ -155,7 +166,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
 def serve(engine: Engine, host: str, port: int, upstream: str, dump_dir: str | None = None):
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(f"airlock: warning, listening on {host}, other machines can reach this proxy", file=sys.stderr)
-    srv = ThreadingHTTPServer((host, port), make_handler(engine, upstream, dump_dir))
+    srv = _Server((host, port), make_handler(engine, upstream, dump_dir))
     srv.daemon_threads = True
     lm = engine.lm
     engine.log(f"airlock: listening on http://{host}:{port} -> {upstream}")
