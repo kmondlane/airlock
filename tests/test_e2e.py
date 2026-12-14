@@ -137,6 +137,10 @@ def main():
     status, body = post(8787, request(str(work), "New question about Priya Raman", "nothing"))
     check(status == 400 and "local model" in body, f"local model down -> request refused: {body[:120]}")
     check(CAPTURE.stat().st_size == before, "refused request never reached the wire")
+    refused = [json.loads(l) for l in (TMP / "home/audit.jsonl").read_text().splitlines()]
+    refused = [e for e in refused if e.get("blocked")]
+    check(any("local model" in e["blocked"] and e.get("local_model_status") == "failed" for e in refused),
+          f"refusals are in the audit log ({len(refused)} blocked entries)")
 
     # 4. note takers: a personal Granola note quoting the work Otter transcript
     out = subprocess.run([sys.executable, "-m", "airlock", "--config", "demo/airlock.config.json", "ingest",

@@ -76,7 +76,9 @@ working in, else `default_identity`.
    paths; every value in your `.env` files; your denylist terms and account emails.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
-   Down, slow, malformed or "unsure" → the request is refused (`--fail-open` to override).
+   Down, slow or malformed → the request is refused (`--fail-open` to override).
+   Small models often answer "unsure" about plain text; that is recorded and the request goes on with
+   what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
 3. **Placeholders** are stable for the session, so the model can still reason ("email
    `[[EMAIL_2]]` belongs to `[[PERSON_1]]`").
 4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
@@ -86,6 +88,8 @@ working in, else `default_identity`.
 5. **Images and PDFs** can't be checked as text, so they are replaced with a note (`allow_images`).
 6. **Fail closed**: unknown POST paths, filter errors and model failures all refuse the request.
 7. **Audit**: `~/.airlock/audit.jsonl` records counts and placeholders per request, never values.
+   Refused requests are logged too, with the reason in `blocked`. `local_model` is true only when
+   the model checked the text and was sure; `local_model_status` says `ok`, `unsure`, `failed` or `off`.
 
 ## Cross-contamination between identities
 

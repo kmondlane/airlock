@@ -25,6 +25,10 @@ DEFAULT_CONFIG = {
     },
     # strict: block the request when the local model fails or is unsure
     "fail_closed": True,
+    # allow | block : what to do when the local model answers but says it is unsure.
+    # Small models say "unsure" about plain requests, so by default the request goes out
+    # with everything the rules and the model did find masked, and the audit log says so.
+    "on_model_unsure": "allow",
     # block | warn : what to do when one identity's private details show up in another
     "on_cross_identity": "block",
     # image and PDF blocks can't be scanned as text: drop them unless allowed

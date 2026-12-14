@@ -28,9 +28,22 @@ _NO_CROSS = {"USER", "IP"}
 
 
 class Blocked(Exception):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, ctx: "Ctx | None" = None):
         super().__init__(reason)
         self.reason = reason
+        self.ctx = ctx  # what was found before the refusal, for the audit log
+
+
+_LLM_RANK = {"off": 0, "ok": 1, "unsure": 2, "failed": 3}
+
+
+def _llm_mark(ctx: "Ctx | None", status: str) -> None:
+    if ctx is None:
+        return
+    if _LLM_RANK[status] > _LLM_RANK[ctx.llm_status]:
+        ctx.llm_status = status
+    if status in ("ok", "unsure"):
+        ctx.llm_used = True
 
 
 class Vault:
@@ -72,7 +85,8 @@ class Ctx:
     findings: dict[str, Finding] = field(default_factory=dict)
     texts_for_shingles: list[str] = field(default_factory=list)
     images_dropped: int = 0
-    llm_used: bool = False
+    llm_used: bool = False      # the local model answered for at least part of the request
+    llm_status: str = "off"     # off | ok | unsure | failed (worst seen across the request)
     pending_entities: list = field(default_factory=list)
     in_system: bool = False
     side_call: bool = False
@@ -102,7 +116,7 @@ class Engine:
             self.static.setdefault(value, ("SECRET", "env", None))
 
     # ------------------------------------------------------------- text level
-    def spans(self, text: str, use_llm: bool) -> list[detect.Span]:
+    def spans(self, text: str, use_llm: bool, ctx: "Ctx | None" = None) -> list[detect.Span]:
         sp = detect.literal_spans(text, self.vault.literals())
         sp += detect.literal_spans(text, self.static)
         sp += detect.rule_spans(text)
@@ -111,11 +125,19 @@ class Engine:
             for_model = _HARNESS.sub(lambda m: " " * len(m.group(0)), text) if self.cfg.raw.get(
                 "skip_harness_text_in_model", True) else text
             try:
-                sp += self.lm.spans(for_model)
+                found, unsure = self.lm.scan(for_model)
             except detect.LocalModelError as e:
+                _llm_mark(ctx, "failed")
                 if self.cfg.fail_closed:
-                    raise Blocked(f"{e}. Nothing was sent. Start Ollama, or run with --fail-open.") from e
+                    raise Blocked(f"{e}. Nothing was sent. Start Ollama, or run with --fail-open.", ctx) from e
                 self.log(f"airlock: WARNING {e}; continuing with rules only (fail-open)")
+            else:
+                sp += found
+                _llm_mark(ctx, "unsure" if unsure else "ok")
+                if unsure and self.cfg.raw.get("on_model_unsure", "allow") == "block":
+                    raise Blocked("the local model was unsure whether this holds private details. "
+                                  "Nothing was sent. Set on_model_unsure to allow to send it with what was found.",
+                                  ctx)
         return detect.resolve(sp)
 
     def redact(self, text: str, ctx: Ctx | None, use_llm: bool = False, shingle: bool = False) -> str:
@@ -123,9 +145,7 @@ class Engine:
             return text
         if shingle and ctx is not None:
             ctx.texts_for_shingles.append(text)
-        if use_llm and self.lm is not None and ctx is not None:
-            ctx.llm_used = True
-        spans = self.spans(text, use_llm)
+        spans = self.spans(text, use_llm, ctx)
         if not spans:
             return text
         out, pos = [], 0
@@ -210,6 +230,13 @@ class Engine:
 
     def filter_request(self, body: dict, headers) -> Ctx:
         ctx = Ctx(identity=self.identity_for(headers, body))
+        try:
+            return self._filter_request(body, ctx)
+        except Blocked as b:
+            b.ctx = b.ctx or ctx
+            raise
+
+    def _filter_request(self, body: dict, ctx: Ctx) -> Ctx:
         system = body.get("system")
         ctx.in_system = True
         if isinstance(system, str):
@@ -313,7 +340,9 @@ class Engine:
             "ts": time.time(), "path": path, "identity": ctx.identity, "redacted": counts,
             "placeholders": sorted({self.vault.by_value[f.value] for f in ctx.findings.values()
                                     if f.value in self.vault.by_value}),
-            "images_dropped": ctx.images_dropped, "local_model": ctx.llm_used, "blocked": blocked,
+            "images_dropped": ctx.images_dropped,
+            # true only when the local model checked everything it was given and was sure
+            "local_model": ctx.llm_status == "ok", "local_model_status": ctx.llm_status, "blocked": blocked,
         })
 
     # ------------------------------------------------------------- responses

@@ -27,7 +27,7 @@ class _Server(ThreadingHTTPServer):
 
 from urllib.parse import urlparse
 
-from .engine import Blocked, Engine, SSERewriter
+from .engine import Blocked, Ctx, Engine, SSERewriter
 
 FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
 HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding",
@@ -84,6 +84,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
             path = self.path.split("?", 1)[0]
             if path not in FILTERED:
                 engine.log(f"airlock: refused POST {path} (unknown path, failing closed)")
+                engine.audit(Ctx(identity=engine.identity_for(self.headers, {})), path, "unknown path")
                 return self._error(403, f"airlock: refused {path}; only the Messages API is allowed through")
             try:
                 body = json.loads(raw or b"{}")
@@ -95,9 +96,13 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
                         engine.commit(ctx, "claude-code")
             except Blocked as b:
                 engine.log(f"airlock: BLOCKED {b.reason}")
+                # refusals are logged too, so the report and dashboard count them
+                engine.audit(b.ctx or Ctx(identity=engine.identity_for(self.headers, {})), path, b.reason)
                 return self._error(400, f"airlock: {b.reason}")
             except Exception as e:  # any filter bug fails closed
                 traceback.print_exc()
+                engine.audit(Ctx(identity=engine.identity_for(self.headers, {})), path,
+                             f"filter error ({type(e).__name__})")
                 return self._error(400, f"airlock: filter error ({type(e).__name__}); nothing was sent")
             engine.audit(ctx, path, blocked)
             if blocked:

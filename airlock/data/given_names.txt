@@ -1,0 +1,32 @@
+# Common given names, used only as a backstop for the local model: "<given name> <Capitalised word>"
+# is treated as a person's full name. Words that are also ordinary English (Will, May, Grace, Hope,
+# Chase, Grant, Bill, Rose, Faith, Joy, Dawn, Art, June, April, August) are left out on purpose.
+Aaron Abdul Abigail Abraham Adam Adebayo Adeline Adrian Adriana Agnieszka Ahmed Aidan Aiko Aisha Akira Alan Albert Alberto
+Alejandro Aleksandra Alessandro Alex Alexa Alexander Alexandra Alexei Alexis Alfredo Ali Alice Alicia Alina Alison Allison Alvaro
+Amanda Amara Amelia Amina Amir Amit Amy Ana Anand Anastasia Andre Andrea Andreas Andrei Andres Andrew Andrzej Angela Angelica
+Anika Anita Anjali Ann Anna Anne Annika Anthony Antoine Antonio Anya Arjun Armando Arnav Aron Arthur Arturo Arun Asha Ashley
+Ayaan Ayesha Barbara Beatriz Ben Benjamin Bernard Beth Bethany Bianca Blake Bogdan Brandon Brenda Brian Bridget Brittany Bruno
+Bryan Caitlin Camila Carl Carla Carlos Carmen Carol Caroline Carolyn Caroline Cassandra Catherine Cecilia Celine Chandra Charles
+Charlotte Chen Cheryl Chiara Chidi Chinedu Chloe Chris Christian Christina Christine Christopher Chukwuemeka Cindy Claire Clara
+Claudia Colin Connor Craig Cristina Cynthia Daan Daniel Daniela Danielle Dario Darius David Deborah Deepak Denise Dennis Derek
+Devon Diana Diego Dimitri Dmitri Dmitry Dominic Donald Donna Dorothy Douglas Duc Dylan Edward Edwin Eleanor Elena Eli Elif Elijah
+Elizabeth Ella Ellen Emeka Emil Emily Emma Emmanuel Enrique Eric Erik Erika Ethan Eugene Eva Evan Evelyn Fatima Felipe Felix
+Fernando Fiona Florian Francesca Francesco Francis Francisco Frank Freya Gabriel Gabriela Gabriella Gary George Gerald
+Gianluca Gina Giorgio Giovanni Giulia Giuseppe Gloria Gonzalo Gordon Gregory Greta Guillermo Gustavo Hana Hannah Hans Haruka
+Hassan Heather Hector Helen Helena Henrik Henry Hiroshi Hugo Hussein Ian Ibrahim Igor Ines Ingrid Irene Isaac Isabel Isabella
+Isabelle Ivan Ivana Jacob Jacqueline Jake James Jamal Jan Jane Janet Janice Jason Javier Jean Jeffrey Jennifer Jeremy Jerome
+Jessica Jiang Jin Joanna Joao Joel Johan Johann Johanna John Jonas Jonathan Jorge Jose Josef Joseph Josephine Joshua Juan
+Judith Julia Julian Juliana Julie Julien Julius Jun Justin Kaito Kamal Karen Karim Karina Kasia Kate Katarzyna Katherine Kathleen
+Kathryn Katie Kavya Keith Kelly Kenji Kenneth Kevin Khalid Kim Kimberly Kirsten Klaus Krishna Kristen Kristina Krzysztof Kumar
+Kwame Kyle Larissa Laura Lauren Leah Leila Lena Leo Leon Leonardo Leticia Liam Linda Lindsay Lisa Logan Lorenzo Louis Louise
+Luca Lucas Lucia Luis Luisa Lukas Luke Lydia Magdalena Mahmoud Maja Malik Manuel Marc Marcel Marcin Marco Marcos Marcus Margaret
+Maria Mariana Marie Marina Mario Marisa Marta Martha Martin Martina Mary Mateo Mathieu Matteo Matthew Mauricio Maya Megan Mehmet
+Mei Melanie Melissa Mia Michael Michal Michelle Miguel Mikhail Mila Milan Mohamed Mohammed Monica Monika Muhammad Mustafa
+Nadia Naomi Natalia Natalie Nathan Nathaniel Neha Nicholas Nicola Nicolas Nicole Nikhil Nikita Nikolai Nina Noah Nora Nuno Oleg
+Olga Oliver Olivia Omar Oscar Pablo Pamela Paolo Patricia Patrick Paul Paula Paulo Pavel Pedro Peter Philip Pierre Piotr Pooja
+Priya Rachel Rafael Rahul Raj Rajesh Ramon Raphael Raquel Ravi Raymond Rebecca Renata Ricardo Richard Rita Robert Roberto Robin
+Rohan Roman Ronald Rosa Ruben Ruth Ryan Sabrina Sachin Sakura Samantha Samir Samuel Sandra Sanjay Sara Sarah Sasha Scott Sean
+Sebastian Sergei Sergio Seth Shannon Sharon Shawn Sheila Shirin Simon Sofia Sophia Sophie Stefan Stefano Stephanie Stephen Steve
+Steven Susan Svetlana Takeshi Tamara Tanya Tariq Teresa Thanh Theo Theresa Thomas Tiago Timothy Tobias Tom Tomas Tomasz Tony
+Tyler Valentina Valeria Vanessa Vera Veronica Victor Vijay Viktor Vincent Vivek Vladimir Walter Wei Wendy William
+Wojciech Xavier Xin Yan Yasmin Yuki Yusuf Yvonne Zachary Zainab Zara Zoe Zofia
