@@ -24,19 +24,34 @@ bin/airlock serve                            # terminal 1: proxy on 127.0.0.1:87
 bin/airlock run --identity work -- claude    # terminal 2: Claude Code through it
 ```
 
+### Windows (PowerShell)
+
+Needs Python 3.10+ (`py -3 --version`), Git and [Ollama](https://ollama.com). Run each line on its own.
+
+```powershell
+git clone https://github.com/kmondlane/airlock
+cd airlock
+ollama pull qwen2.5:3b
+.\bin\airlock.cmd serve
+```
+
+Leave that window open. In a second window, go to the project you want to work in and run:
+
+```powershell
+C:\path\to\airlock\bin\airlock.cmd run --identity work -- claude
+```
+
+Later, `.\bin\airlock.cmd report` lists anything that crossed between identities. If Ollama
+isn't running, airlock refuses to send anything: start the Ollama app and try again. On Windows
+`run` waits for Claude Code and returns its exit code, alerts show as a toast (or a tray
+balloon), and paths like `C:\Users\you\code`, `C:/Users/you/code` and `/c/Users/you/code` all
+match. From Git Bash, `bin/airlock` works too.
+
 `run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus an identity header) and starts
 the command. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
 the `Authorization` header untouched).
 
-**Windows** (PowerShell or cmd): use `bin\airlock.cmd` in place of `bin/airlock`, for example
-`bin\airlock.cmd serve` and `bin\airlock.cmd run --identity work -- claude`. From Git Bash,
-`bin/airlock` works too. On Windows `run` starts the command as a child, waits for it, and
-returns its exit code, so arguments with spaces stay whole. Paths in the config can be written
-as `C:\\Users\\you\\code\\acme`, `C:/Users/you/code/acme` or `~/code/acme`; matching ignores case and
-slash direction. Cross-identity alerts show as a Windows toast (with a tray balloon fallback),
-and output is UTF-8 safe on older consoles.
-
-Configure identities in `~/.airlock/config.json` (see `demo/airlock.config.json`):
+Configure identities in `~/.airlock/config.json` (on Windows, `$HOME\.airlock\config.json`; see `demo/airlock.config.json`):
 
 ```json
 {
