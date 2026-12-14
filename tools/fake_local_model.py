@@ -27,6 +27,13 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):  # Ollama's model list, for `airlock doctor`
+        if self.path != "/api/tags":
+            self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+        out = json.dumps({"models": [{"name": "qwen2.5:3b", "model": "qwen2.5:3b"}]}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if FAIL:

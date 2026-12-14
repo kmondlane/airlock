@@ -7,6 +7,9 @@
   python3 -m airlock watch --identity personal --source granola DIR  flag new notes live
   python3 -m airlock ask "QUESTION" FILE...     send only the smallest generic question
   python3 -m airlock report                     after-the-fact cross-contamination review
+  python3 -m airlock init                       write your config (work and personal folders)
+  python3 -m airlock doctor                     check the setup and say how to fix it
+  python3 -m airlock dashboard                  local page: requests, blocks and flags
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import __version__
 from . import config as cfgmod
 from . import detect, osutil
 from .engine import Blocked, Ctx, Engine
@@ -48,18 +52,63 @@ def cmd_serve(args):
     serve(eng, args.host, args.port, args.upstream, args.dump_dir)
 
 
+def _listening(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def _start_proxy(args):
+    """Start `airlock serve` for this one session; the caller stops it when the command exits."""
+    import subprocess
+    cfgmod.HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log_path = cfgmod.HOME / "serve.log"
+    pkg_parent = str(Path(__file__).resolve().parent.parent)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    cmd = [sys.executable, "-m", "airlock"] + (["--config", args.config] if args.config else []) + \
+          ["serve", "--port", str(args.port)]
+    log = open(log_path, "a", encoding="utf-8")
+    proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if _listening(args.port):
+            print(f"airlock: started the proxy for this session on port {args.port} (log: {log_path})",
+                  file=sys.stderr, flush=True)
+            return proc
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    proc.kill()
+    tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
+    sys.exit(f"airlock: the proxy didn't start on port {args.port}.\n{tail}")
+
+
 def cmd_run(args):
     url = f"http://127.0.0.1:{args.port}"
-    try:
-        socket.create_connection(("127.0.0.1", args.port), timeout=1).close()
-    except OSError:
-        sys.exit(f"airlock: nothing listening on {url}. Start it first: python3 -m airlock serve")
+    started = None
+    if not _listening(args.port):
+        if args.no_start:
+            sys.exit(f"airlock: nothing listening on {url}. Start it first: airlock serve")
+        started = _start_proxy(args)
     env = dict(os.environ, ANTHROPIC_BASE_URL=url)
     if args.identity:
         extra = env.get("ANTHROPIC_CUSTOM_HEADERS", "")
         env["ANTHROPIC_CUSTOM_HEADERS"] = (extra + "\n" if extra else "") + f"x-airlock-identity: {args.identity}"
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
-    sys.exit(osutil.launch(cmd, env))
+    if not started:
+        sys.exit(osutil.launch(cmd, env))
+    try:  # wait for the command (no exec) so the proxy we started can be stopped afterwards
+        rc = osutil.launch(cmd, env, windows=True)
+    finally:
+        started.terminate()
+        try:
+            started.wait(5)
+        except Exception:  # noqa: BLE001
+            started.kill()
+    sys.exit(rc)
 
 
 def cmd_scan(args):
@@ -110,8 +159,18 @@ def cmd_watch(args):
 
 
 def cmd_report(args):
+    from .dashboard import summarize
     eng = _engine(args, need_model=False)
     since = time.time() - args.days * 86400
+    s = summarize(eng.home, args.days)
+    print(f"Requests in the last {args.days:g} day(s): {s['requests']} ({s['sent']} sent, {s['blocked']} blocked)")
+    for kind, n in s["blocked_by_kind"].items():
+        print(f"  blocked, {kind}: {n}")
+    if s["masked_by_type"]:
+        print("  masked: " + ", ".join(f"{t} {n}" for t, n in s["masked_by_type"].items()))
+    if s["local_model_status"]:
+        print("  local model: " + ", ".join(f"{k} {n}" for k, n in sorted(s["local_model_status"].items())))
+    print()
     ev = eng.ledger.events(since)
     shared = eng.ledger.shared_entities()
     print(f"Cross-identity flags in the last {args.days} day(s): {len(ev)}")
@@ -132,11 +191,28 @@ def cmd_ask(args):
     ask.run(eng, args.question, args.files, args.upstream, args.model, args.yes)
 
 
+def cmd_init(args):
+    from .admin import cmd_init as run
+    return run(args)
+
+
+def cmd_doctor(args):
+    from .admin import cmd_doctor as run
+    return run(args)
+
+
+def cmd_dashboard(args):
+    from .dashboard import serve
+    cfgmod.HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    serve(cfgmod.HOME, args.port, args.days, args.open)
+
+
 def main(argv=None):
     osutil.setup_console()
     p = argparse.ArgumentParser(prog="airlock", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", help="config file (default ~/.airlock/config.json)")
+    p.add_argument("--version", action="version", version=f"airlock {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="run the proxy")
@@ -152,6 +228,8 @@ def main(argv=None):
     r = sub.add_parser("run", help="launch a command (e.g. claude) through the proxy")
     r.add_argument("--identity")
     r.add_argument("--port", type=int, default=8787)
+    r.add_argument("--no-start", action="store_true",
+                   help="don't start the proxy if it isn't running; fail instead")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     r.set_defaults(fn=cmd_run)
 
@@ -185,8 +263,38 @@ def main(argv=None):
     rp.add_argument("--days", type=float, default=7)
     rp.set_defaults(fn=cmd_report)
 
+    i = sub.add_parser("init", help="write your config: which folders are work and which are personal")
+    i.add_argument("--work-path", action="append", help="a work folder (repeat for more)")
+    i.add_argument("--personal-path", action="append", help="a personal folder (repeat for more)")
+    i.add_argument("--work-term", action="append", help="a work name that must not reach personal sessions")
+    i.add_argument("--personal-term", action="append", help="a personal name that must not reach work sessions")
+    i.add_argument("--work-account", action="append", help="a work email address")
+    i.add_argument("--personal-account", action="append", help="a personal email address")
+    i.add_argument("--default-identity", default="personal", help="identity outside those folders")
+    i.add_argument("--model", default="qwen2.5:3b", help="local model name in Ollama")
+    i.add_argument("--force", action="store_true", help="replace an existing config (keeps a .bak)")
+    i.add_argument("--no-prompt", action="store_true", help="don't ask questions; use only the flags")
+    i.set_defaults(fn=cmd_init)
+
+    d = sub.add_parser("doctor", help="check the setup and say how to fix what's wrong")
+    d.add_argument("--port", type=int, default=8787, help="proxy port to check")
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(fn=cmd_doctor)
+
+    db = sub.add_parser("dashboard", help="local web page with requests, blocks and cross-identity flags")
+    db.add_argument("--port", type=int, default=8788)
+    db.add_argument("--days", type=float, default=7)
+    db.add_argument("--open", action="store_true", help="open it in your browser")
+    db.set_defaults(fn=cmd_dashboard)
+
     args = p.parse_args(argv)
-    args.fn(args)
+    try:
+        rc = args.fn(args)
+    except BrokenPipeError:  # output piped into head or similar
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        rc = 0
+    if rc:
+        sys.exit(rc)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,245 @@
+"""Setup, health check and dashboard, checked offline on any OS.
+
+  python3 tests/test_product.py
+
+Covers: `airlock init` writes an owner-only config and won't overwrite without --force;
+`airlock doctor` passes with a model and proxy running and fails with a fix when the model
+is down; the proxy's /airlock/health; the dashboard's numbers, its host check and that it
+never shows private values. All names here are made up.
+"""
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from airlock import dashboard  # noqa: E402
+from airlock.ledger import Ledger, append_audit  # noqa: E402
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def wait_port(port, proc, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            return
+        except OSError:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.2)
+    raise RuntimeError(f"port {port} never opened")
+
+
+def get(port, path, host=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    c.request("GET", path, headers={"Host": host} if host else {})
+    r = c.getresponse()
+    try:
+        return r.status, r.read().decode()
+    finally:
+        c.close()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="airlock-product-"))
+        self.env = dict(os.environ, AIRLOCK_HOME=str(self.tmp / "home"), PYTHONPATH=str(ROOT))
+        for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+            self.env.pop(k, None)
+        self.procs = []
+
+    def tearDown(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+
+    def airlock(self, *args):
+        return subprocess.run([sys.executable, "-m", "airlock", *args], cwd=self.tmp, env=self.env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def start(self, *args, port):
+        p = subprocess.Popen([sys.executable, *args], cwd=self.tmp, env=self.env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        wait_port(port, p)
+        return p
+
+
+class Init(Base):
+    def test_init_writes_config_and_refuses_overwrite(self):
+        work, play = self.tmp / "work", self.tmp / "play"
+        work.mkdir()
+        play.mkdir()
+        cfg = Path(self.env["AIRLOCK_HOME"]) / "config.json"
+        out = self.airlock("init", "--no-prompt", "--work-path", str(work), "--personal-path", str(play),
+                           "--work-term", "Acme Labs", "--work-account", "alex@acme.example")
+        self.assertIn("Wrote", out.stdout, out.stderr)
+        data = json.loads(cfg.read_text())
+        self.assertEqual(data["identities"]["work"]["denylist"], ["Acme Labs"])
+        self.assertEqual(data["identities"]["work"]["accounts"], ["alex@acme.example"])
+        self.assertEqual(Path(data["identities"]["personal"]["paths"][0]), play.resolve())
+        if os.name == "posix":
+            self.assertEqual(cfg.stat().st_mode & 0o077, 0, "config must be owner-only")
+
+        again = self.airlock("init", "--no-prompt")
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("already exists", again.stderr)
+        self.assertEqual(json.loads(cfg.read_text()), data)
+
+        forced = self.airlock("init", "--no-prompt", "--force", "--default-identity", "work")
+        self.assertIn("config.json.bak", forced.stdout)
+        self.assertEqual(json.loads((cfg.parent / "config.json.bak").read_text()), data)
+        self.assertEqual(json.loads(cfg.read_text())["default_identity"], "work")
+
+    def test_init_rejects_unknown_default(self):
+        out = self.airlock("init", "--no-prompt", "--default-identity", "office")
+        self.assertEqual(out.returncode, 2)
+
+
+class Doctor(Base):
+    def write_config(self, model_port):
+        home = Path(self.env["AIRLOCK_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.json").write_text(json.dumps({"local_model": {
+            "enabled": True, "url": f"http://127.0.0.1:{model_port}/v1/chat/completions", "model": "qwen2.5:3b"}}))
+
+    def test_model_down_fails_with_a_fix(self):
+        self.write_config(free_port())
+        out = self.airlock("doctor", "--port", str(free_port()))
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("[FAIL] local model server not reachable", out.stdout)
+        self.assertIn("ollama pull qwen2.5:3b", out.stdout)
+        self.assertIn("proxy not running", out.stdout)
+
+    def test_all_good_with_model_and_proxy(self):
+        mport, pport = free_port(), free_port()
+        self.write_config(mport)
+        self.start(str(ROOT / "tools/fake_local_model.py"), str(mport), port=mport)
+        self.start("-m", "airlock", "serve", "--port", str(pport), "--upstream", "http://127.0.0.1:9", port=pport)
+        status, body = get(pport, "/airlock/health")
+        self.assertEqual(status, 200)
+        health = json.loads(body)
+        self.assertEqual((health["app"], health["local_model"], health["fail_closed"]),
+                         ("airlock", "qwen2.5:3b", True))
+        out = self.airlock("doctor", "--port", str(pport), "--json")
+        res = json.loads(out.stdout)
+        fails = [c for c in res["checks"] if c["status"] == "fail"]
+        self.assertEqual(fails, [])
+        self.assertTrue(res["ok"])
+        self.assertTrue(any("proxy" in c["message"] and "fail closed" in c["message"] for c in res["checks"]))
+
+    def test_model_not_pulled(self):
+        mport = free_port()
+        home = Path(self.env["AIRLOCK_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.json").write_text(json.dumps({"local_model": {
+            "enabled": True, "url": f"http://127.0.0.1:{mport}/v1/chat/completions", "model": "llama3.2:1b"}}))
+        self.start(str(ROOT / "tools/fake_local_model.py"), str(mport), port=mport)
+        out = self.airlock("doctor", "--port", str(free_port()))
+        self.assertIn("ollama pull llama3.2:1b", out.stdout)
+        self.assertEqual(out.returncode, 1)
+
+
+class Dashboard(Base):
+    def seed(self, home: Path):
+        home.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        append_audit(home, {"ts": now, "path": "/v1/messages", "identity": "work",
+                            "redacted": {"EMAIL": 2, "PERSON": 1}, "local_model": True,
+                            "local_model_status": "ok", "blocked": None})
+        append_audit(home, {"ts": now, "path": "/v1/messages", "identity": "personal", "redacted": {},
+                            "local_model": False, "local_model_status": "failed",
+                            "blocked": "airlock: local model failed: URLError. Nothing was sent."})
+        append_audit(home, {"ts": now, "path": "/v1/messages", "identity": "personal", "redacted": {"TERM": 1},
+                            "local_model": True, "local_model_status": "ok",
+                            "blocked": "airlock blocked this request: it carries work context into your "
+                                       "personal session (TERM 'Ac...s' belongs to work)"})
+        # an entry written before local_model_status existed
+        append_audit(home, {"ts": now, "path": "/v1/messages", "identity": "work", "redacted": {},
+                            "local_model": False, "blocked": None})
+        append_audit(home, {"ts": now - 30 * 86400, "path": "/v1/messages", "identity": "work",
+                            "redacted": {"SECRET": 9}, "blocked": None})
+        led = Ledger(home)
+        led.add_event("entity", "TERM 'Ac...s' belongs to work", "work", "personal", "claude-code", "block")
+        led.close()
+
+    def test_summary_counts(self):
+        home = self.tmp / "home"
+        self.seed(home)
+        s = dashboard.summarize(home, days=7)
+        self.assertEqual((s["requests"], s["sent"], s["blocked"]), (4, 2, 2))
+        self.assertEqual(s["blocked_by_kind"], {"local model down": 1, "cross-identity": 1})
+        self.assertEqual(s["masked_by_type"], {"EMAIL": 2, "PERSON": 1, "TERM": 1})
+        self.assertEqual(s["local_model_status"], {"ok": 2, "failed": 1, "off": 1})
+        self.assertEqual(len(s["flags"]), 1)
+
+    def test_page_escapes_and_host_check(self):
+        home = self.tmp / "home"
+        self.seed(home)
+        append_audit(home, {"ts": time.time(), "path": "/v1/x", "identity": "<script>x</script>",
+                            "redacted": {}, "blocked": "unknown path"})
+        port = free_port()
+        self.start("-m", "airlock", "dashboard", "--port", str(port), port=port)
+        status, page = get(port, "/")
+        self.assertEqual(status, 200)
+        self.assertNotIn("<script>x</script>", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("Blocked", page)
+        status, body = get(port, "/api/summary")
+        self.assertEqual(json.loads(body)["blocked"], 3)
+        status, _ = get(port, "/", host="attacker.example")
+        self.assertEqual(status, 403)
+        status, _ = get(port, "/", host=f"attacker.example:{port}")
+        self.assertEqual(status, 403)
+
+    def test_report_includes_request_summary(self):
+        self.seed(self.tmp / "home")
+        out = self.airlock("report")
+        self.assertIn("Requests in the last 7 day(s): 4 (2 sent, 2 blocked)", out.stdout, out.stderr)
+        self.assertIn("blocked, local model down: 1", out.stdout)
+
+
+class RunStartsProxy(Base):
+    def test_run_starts_and_stops_the_proxy(self):
+        port = free_port()
+        show = "import os; print(os.environ['ANTHROPIC_BASE_URL']); print(os.environ['ANTHROPIC_CUSTOM_HEADERS'])"
+        out = self.airlock("run", "--port", str(port), "--identity", "work", "--", sys.executable, "-c", show)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn(f"http://127.0.0.1:{port}", out.stdout)
+        self.assertIn("x-airlock-identity: work", out.stdout)
+        self.assertIn("started the proxy for this session", out.stderr)
+        time.sleep(0.5)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+
+    def test_no_start_fails_when_nothing_listens(self):
+        out = self.airlock("run", "--no-start", "--port", str(free_port()), "--", sys.executable, "-c", "pass")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("nothing listening", out.stderr)
+
+
+class Version(Base):
+    def test_version(self):
+        from airlock import __version__
+        out = self.airlock("--version")
+        self.assertEqual(out.stdout.strip(), f"airlock {__version__}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

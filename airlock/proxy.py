@@ -73,6 +73,18 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
                 self.wfile.flush()
 
         def do_GET(self):
+            if self.path.split("?", 1)[0] == "/airlock/health":
+                from . import __version__
+                lm = engine.lm
+                body = json.dumps({"ok": True, "app": "airlock", "version": __version__,
+                                   "local_model": lm.model if lm else None,
+                                   "fail_closed": bool(engine.cfg.fail_closed)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self._forward(None)
 
         def do_HEAD(self):

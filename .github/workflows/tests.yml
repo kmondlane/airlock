@@ -20,6 +20,8 @@ jobs:
         run: python tests/test_windows.py
       - name: Detection and audit tests
         run: python tests/test_detection.py
+      - name: Setup, doctor and dashboard tests
+        run: python tests/test_product.py
       - name: Offline end-to-end tests
         run: python tests/test_e2e.py
       - name: Launcher smoke test (Windows)
@@ -28,3 +30,14 @@ jobs:
         run: |
           .\bin\airlock.cmd --help
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install with pip and run the command
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ -x "$RUNNER_TEMP/venv/Scripts/python.exe" ]; then BIN="$RUNNER_TEMP/venv/Scripts"; else BIN="$RUNNER_TEMP/venv/bin"; fi
+          "$BIN/python" -m pip install --quiet .
+          cd "$RUNNER_TEMP"
+          "$BIN/airlock" --version
+          "$BIN/python" -c "import airlock.detect as d; assert len(d._GIVEN) > 400"
+          set +e; "$BIN/airlock" doctor --json > doctor.json; set -e
+          "$BIN/python" -c "import json; r = json.load(open('doctor.json')); assert r['checks'][0]['message'].startswith('airlock')"

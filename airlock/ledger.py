@@ -110,6 +110,10 @@ class Ledger:
         keys = ["ts", "kind", "detail", "from_identity", "to_identity", "via", "action"]
         return [dict(zip(keys, r)) for r in rows]
 
+    def close(self) -> None:
+        with self.lock:
+            self.db.close()
+
     def shared_entities(self) -> list[dict]:
         """Every fingerprint seen under more than one identity, for the after-the-fact review."""
         with self.lock:

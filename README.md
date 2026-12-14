@@ -15,43 +15,60 @@ That covers the agent and also note takers (Otter, Granola, Fireflies) you use a
 Built at the Sundai Club security hack (Dec 13, 2026), from the "local model filters what the
 remote model sees" open problem in Vitalik Buterin's *Secure LLMs* post.
 
-## Setup (2 minutes)
+## Setup (5 minutes)
+
+You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has no other dependencies.
 
 ```sh
-git clone <this repo> && cd airlock          # Python 3.10+, no dependencies
-ollama pull qwen2.5:3b                       # the local model (any small instruct model works)
-bin/airlock serve                            # terminal 1: proxy on 127.0.0.1:8787
-bin/airlock run --identity work -- claude    # terminal 2: Claude Code through it
+pipx install git+https://github.com/kmondlane/airlock   # or: pip install --user git+https://...
+ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
+airlock init                                            # which folders are work, which are personal
+airlock doctor                                          # checks everything and says how to fix it
+cd ~/code/some-project && airlock run -- claude         # Claude Code through airlock
 ```
+
+`airlock run` starts the proxy for that session if it isn't already running, and stops it when
+Claude Code exits. To keep one proxy running for every session, run `airlock serve` in its own
+terminal (then `run` uses it). `airlock dashboard --open` shows what airlock masked and blocked,
+and any crossings between identities, on a local page. It never shows the private values.
+
+`airlock init` asks for your work and personal folders, the work names that must never reach
+personal sessions (company, clients, code names) and your email addresses, then writes
+`~/.airlock/config.json` readable only by you. Use flags instead of questions with
+`airlock init --no-prompt --work-path ~/code/acme --work-term "Acme Labs" --work-account me@acme.com`.
 
 ### Windows (PowerShell)
 
-Needs Python 3.10+ (`py -3 --version`), Git and [Ollama](https://ollama.com). Run each line on its own.
+Install Python from python.org (tick "Add to PATH"), then Ollama and pipx (`py -m pip install --user pipx`, then `py -m pipx ensurepath` and open a new window). Run each line on its own:
 
 ```powershell
-git clone https://github.com/kmondlane/airlock
-cd airlock
+pipx install git+https://github.com/kmondlane/airlock
 ollama pull qwen2.5:3b
-.\bin\airlock.cmd serve
+airlock init
+airlock doctor
+cd C:\path\to\your\project
+airlock run -- claude
 ```
 
-Leave that window open. In a second window, go to the project you want to work in and run:
+### From a checkout (no install)
 
-```powershell
-C:\path\to\airlock\bin\airlock.cmd run --identity work -- claude
+```sh
+git clone https://github.com/kmondlane/airlock && cd airlock
+bin/airlock doctor            # Windows: .\bin\airlock.cmd doctor
+bin/airlock run -- claude
 ```
 
-Later, `.\bin\airlock.cmd report` lists anything that crossed between identities. If Ollama
-isn't running, airlock refuses to send anything: start the Ollama app and try again. On Windows
+`airlock report` lists anything that crossed between identities. If Ollama isn't running,
+airlock refuses to send anything: start the Ollama app and try again (`airlock doctor` says so). On Windows
 `run` waits for Claude Code and returns its exit code, alerts show as a toast (or a tray
 balloon), and paths like `C:\Users\you\code`, `C:/Users/you/code` and `/c/Users/you/code` all
-match. From Git Bash, `bin/airlock` works too.
+match.
 
 `run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus an identity header) and starts
 the command. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
 the `Authorization` header untouched).
 
-Configure identities in `~/.airlock/config.json` (on Windows, `$HOME\.airlock\config.json`; see `demo/airlock.config.json`):
+`airlock init` writes `~/.airlock/config.json` (on Windows, `$HOME\.airlock\config.json`). You can also edit it by hand; see `demo/airlock.config.json`:
 
 ```json
 {
@@ -123,6 +140,10 @@ never sent, not even masked.
   model). They check no private value crosses the wire, answers are rebuilt, secrets stay out
   of tool calls, model failure refuses requests, work passages are blocked in personal
   sessions, note-taker crossings are flagged, and the audit log holds no raw values.
+- `python3 tests/test_detection.py`: the local model's "unsure" answers, audit fields, name
+  rules and AI product names.
+- `python3 tests/test_product.py`: `init`, `doctor`, the proxy's health check, `run`
+  starting its own proxy, and the dashboard (counts, escaping, host check).
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -145,8 +166,10 @@ Does not protect against:
 - Note-taker coverage is via exports and watched folders, not those apps' own network traffic.
 
 Tested here: real Claude Code 2.1 runs through the proxy against a mock API (masking,
-identity routing, blocking), plus the offline suite. Not tested here: real Ollama (the build
-machine couldn't download models), and real Anthropic responses. Try both before you demo.
+identity routing, blocking), plus the offline suite on Linux, macOS and Windows. A first run
+with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0 and not yet re-run
+with real Ollama. Real Anthropic responses haven't been tested. Run `airlock doctor` and try
+both before you demo.
 
 ## Layout
 
@@ -156,6 +179,8 @@ airlock/engine.py   masking, putting values back (incl. streamed), identity and 
 airlock/ledger.py   hashed provenance ledger (sqlite)
 airlock/proxy.py    the HTTP proxy (stdlib only)
 airlock/ask.py      strict "smallest question" mode
+airlock/admin.py    `init` and `doctor`
+airlock/dashboard.py  local dashboard and the numbers behind `report`
 tools/tap.py        wiretap for demos
 tools/mock_upstream.py, tools/fake_local_model.py   test doubles
 ```
