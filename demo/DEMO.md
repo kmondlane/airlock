@@ -1,5 +1,11 @@
 # Demo script (about 4 minutes)
 
+No Ollama or API key handy? `python3 demo/walkthrough.py` runs beats 1, 4, 6 and 7 offline in
+about a minute and prints what really left the machine. The script below is the live version
+with Claude Code.
+
+If you installed airlock with pipx, write `airlock` wherever this script says `bin/airlock`.
+
 Run everything from the repo root. You need Python 3.10+, Claude Code, and Ollama.
 
 ```sh
@@ -65,7 +71,38 @@ bin/airlock --config demo/airlock.config.json report
 The report lists every crossing (agent and note takers) and each private detail seen under
 more than one identity. The ledger stores only keyed hashes, never the text.
 
-## Beat 6 (optional): the strict mode from Vitalik's post
+## Beat 6: your own patterns and false positives
+```sh
+echo "Blocked on NWH-2291; quote from Ada Lovelace in the deck" > /tmp/standup.txt
+bin/airlock --config demo/airlock.config.json scan --no-llm /tmp/standup.txt   # the name is masked, the ticket isn't
+```
+Add a custom rule to `demo/airlock.config.json` and allow the public name:
+```json
+"custom_rules": [{"name": "ticket", "pattern": "NWH-[0-9]+", "type": "TICKET", "identity": "work"}]
+```
+```sh
+bin/airlock --config demo/airlock.config.json allow "Ada Lovelace"
+bin/airlock --config demo/airlock.config.json scan --no-llm /tmp/standup.txt   # now [[TICKET_1]], and the name stays
+```
+Because the rule is owned by `work`, a ticket ID pasted into a personal session is flagged as a
+crossing too. A running proxy picks up both changes on its next request. Undo with
+`allow --remove "Ada Lovelace"` and by deleting the rule.
+
+## Beat 7: monitor mode, for trying it on real work
+```sh
+bin/airlock --config demo/airlock.config.json serve --monitor --upstream http://127.0.0.1:9000
+```
+Repeat beat 4's paste: it goes through, unchanged (check the capture), and terminal 2 says
+`MONITOR ... WOULD BLOCK`. `bin/airlock report` counts what would have been blocked.
+
+## Beat 8: the dashboard
+```sh
+bin/airlock dashboard --open
+```
+A local page (127.0.0.1 only) with requests, what was masked by type, blocks and their reasons,
+and crossings between identities. It never shows a private value.
+
+## Beat 9 (optional): the strict mode from Vitalik's post
 ```sh
 ANTHROPIC_API_KEY=... bin/airlock --config demo/airlock.config.json ask \
   "Why does charging Dana Whitfield fail every night?" demo/work-repo/billing.py demo/work-repo/customers.csv

@@ -94,7 +94,7 @@ class Names(unittest.TestCase):
 
     def test_name_shapes(self):
         for name in ["Jan van Dijk", "Ben O'Neil", "Priya R. Shah", "Leo De Luca", "Maria Del Rio",
-                     "Ana DeSouza", "Kate Olsen-Price"]:
+                     "Ana DeSouza", "Kate Olsen-Price", "Dana Whitfield", "Ada Lovelace", "Linus Brandt"]:
             self.assertEqual(persons(f"Notes from {name} today."), [name], name)
 
     def test_words_after_a_given_name_that_are_not_surnames(self):

@@ -15,6 +15,14 @@ That covers the agent and also note takers (Otter, Granola, Fireflies) you use a
 Built at the Sundai Club security hack (Dec 13, 2026), from the "local model filters what the
 remote model sees" open problem in Vitalik Buterin's *Secure LLMs* post.
 
+## See it in 60 seconds
+
+No Ollama, no API key, no network: `python3 demo/walkthrough.py` (from a checkout) plays Claude
+Code's requests through airlock against a stand-in API with a wiretap, and prints what really
+left the machine on that run: the private values in the demo repo (0 of 9 reach the wire), a
+work passage blocked in a personal session, a custom rule, the allow list and monitor mode.
+Add `--ollama` to include your local model.
+
 ## Setup (5 minutes)
 
 You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has no other dependencies.
@@ -24,8 +32,14 @@ pipx install git+https://github.com/kmondlane/airlock   # or: pip install --user
 ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
 airlock init                                            # which folders are work, which are personal
 airlock doctor                                          # checks everything and says how to fix it
-cd ~/code/some-project && airlock run -- claude         # Claude Code through airlock
+cd ~/code/some-project && airlock run --monitor -- claude   # first days: log only, change nothing
+airlock report                                          # what it would have masked or blocked
+airlock allow "Some Public Name"                        # fix any false positives you see
+cd ~/code/some-project && airlock run -- claude         # then protect for real
 ```
+
+Starting in monitor mode is optional but recommended: requests go out unchanged while you see
+what airlock would do on your real work. Drop `--monitor` when the report looks right.
 
 `airlock run` starts the proxy for that session if it isn't already running, and stops it when
 Claude Code exits. To keep one proxy running for every session, run `airlock serve` in its own
@@ -171,6 +185,7 @@ never sent, not even masked.
 
 ## Demo and tests
 
+- `demo/walkthrough.py`: the 60-second offline walkthrough above; CI runs it on every change.
 - `demo/DEMO.md`: a 4-minute stage script with a wiretap (`tools/tap.py`) that logs every
   byte sent to Anthropic, so you can `grep` it for the secret and get 0.
 - `python3 tests/test_e2e.py`: offline end-to-end checks (mock API, wiretap, a stand-in local
