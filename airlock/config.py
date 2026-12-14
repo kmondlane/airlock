@@ -67,10 +67,20 @@ class Config:
     def identity_for_path(self, cwd: str | None) -> str | None:
         if not cwd:
             return None
+        # Config paths are stored resolved, so try the folder as sent and as
+        # resolved on this machine (symlinks such as macOS /var -> /private/var,
+        # or Windows 8.3 short names like RUNNER~1).
+        cands = [cwd]
+        try:
+            real = str(Path(cwd).expanduser().resolve())
+            if real != cwd:
+                cands.append(real)
+        except (OSError, RuntimeError, ValueError):
+            pass
         best, best_len = None, -1
         for ident in self.identities.values():
             for p in ident.paths:
-                if path_within(cwd, p) and len(norm_path(p)) > best_len:
+                if any(path_within(c, p) for c in cands) and len(norm_path(p)) > best_len:
                     best, best_len = ident.name, len(norm_path(p))
         return best
 

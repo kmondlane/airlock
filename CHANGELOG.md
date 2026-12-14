@@ -4,6 +4,7 @@
 
 Fixes from a real run with Ollama on Windows
 - Work and personal sessions are told apart again with current Claude Code, which sends the working folder in an early user message instead of the system prompt. Before this, every session fell back to the default identity.
+- A folder is matched to work or personal even when it reaches airlock by a symlink or a Windows short name.
 - `airlock init` succeeds once the config is written, even when the setup check finds a problem such as port 8787 being taken by an older proxy; it takes `--port` for that check.
 
 Setup and everyday use
