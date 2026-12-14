@@ -35,13 +35,17 @@ def start(*args, wait_port=None):
                          stdout=open(TMP / f"{len(PROCS)}.log", "w"), stderr=subprocess.STDOUT)
     PROCS.append(p)
     if wait_port:
-        for _ in range(50):
+        deadline = time.time() + 30  # cold CI machines can take seconds to start Python
+        while time.time() < deadline:
             try:
-                http.client.HTTPConnection("127.0.0.1", wait_port, timeout=0.2).connect()
+                http.client.HTTPConnection("127.0.0.1", wait_port, timeout=0.5).connect()
                 return p
             except OSError:
-                time.sleep(0.1)
-        raise RuntimeError(f"port {wait_port} never opened")
+                if p.poll() is not None:
+                    break
+                time.sleep(0.2)
+        log = (TMP / f"{len(PROCS) - 1}.log").read_text(errors="replace")
+        raise RuntimeError(f"port {wait_port} never opened ({args[0]} exit={p.poll()}):\n{log}")
     return p
 
 

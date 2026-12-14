@@ -120,5 +120,5 @@ class Ledger:
 
 
 def append_audit(home: Path, entry: dict) -> None:
-    with open(home / "audit.jsonl", "a") as f:
+    with open(home / "audit.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")

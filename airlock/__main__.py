@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as cfgmod
-from . import detect
+from . import detect, osutil
 from .engine import Blocked, Ctx, Engine
 
 
@@ -39,7 +39,7 @@ def _engine(args, need_model: bool) -> Engine:
 
 
 def _read(p: Path) -> str:
-    return p.read_text(errors="ignore")
+    return p.read_text(encoding="utf-8", errors="ignore")
 
 
 def cmd_serve(args):
@@ -59,7 +59,7 @@ def cmd_run(args):
         extra = env.get("ANTHROPIC_CUSTOM_HEADERS", "")
         env["ANTHROPIC_CUSTOM_HEADERS"] = (extra + "\n" if extra else "") + f"x-airlock-identity: {args.identity}"
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
-    os.execvpe(cmd[0], cmd, env)
+    sys.exit(osutil.launch(cmd, env))
 
 
 def cmd_scan(args):
@@ -133,6 +133,7 @@ def cmd_ask(args):
 
 
 def main(argv=None):
+    osutil.setup_console()
     p = argparse.ArgumentParser(prog="airlock", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", help="config file (default ~/.airlock/config.json)")

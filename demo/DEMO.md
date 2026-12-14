@@ -5,6 +5,11 @@ Run everything from the repo root. You need Python 3.10+, Claude Code, and Ollam
 ```sh
 ollama pull qwen2.5:3b          # once; any small instruct model works
 ```
+On Windows, write `bin\airlock.cmd` wherever this script says `bin/airlock` (PowerShell or cmd),
+`py tools\tap.py` for `python3 tools/tap.py`, and `$env:TEMP\capture.log` for `/tmp/capture.log`.
+The beat 4 alert shows as a Windows toast; if toasts are off, a tray balloon shows instead,
+and the console line always prints.
+
 airlock keeps its ledger in `~/.airlock` (set `AIRLOCK_HOME` to move it; use the same value in every terminal).
 For a clean demo: `rm -rf ~/.airlock` first.
 

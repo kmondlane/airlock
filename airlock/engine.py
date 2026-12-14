@@ -9,20 +9,20 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import detect
+from . import detect, osutil
 from .config import Config
 from .ledger import _REMINDER as _HARNESS
 from .ledger import Ledger, append_audit
 
 PLACEHOLDER = re.compile(r"\[\[([A-Z]+)_(\d+)\]\]")
-_CWD = re.compile(r"(?:Primary )?[Ww]orking directory:\s*(\S+)")
+# the whole rest of the line: Windows paths often contain spaces ("C:\\Users\\Alex Doe\\code")
+_CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$", re.M)
 # types that are expected to repeat across identities on one laptop
 _NO_CROSS = {"USER", "IP"}
 
@@ -245,7 +245,9 @@ class Engine:
                 others = [f.owner] if f.owner != me else []
             else:
                 others = self.ledger.entity_owners(fp, me)
-            preview = f.value[:2] + "…" + f.value[-1:] if len(f.value) > 4 else "…"
+            # ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)
+            preview = (f.value[:2] + "..." + f.value[-1:] if len(f.value) > 4 else "...").encode(
+                "ascii", "replace").decode()
             for other in others:
                 hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp,
                              "detail": f"{f.type} '{preview}' belongs to {other}"})
@@ -291,7 +293,7 @@ class Engine:
             msg = "; ".join(h["detail"] for h in fresh[:4])
             self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({action}) {fresh[0]['from']} -> "
                      f"{fresh[0]['to']} via {via}: {msg}\033[0m")
-            self.notify(f"{fresh[0]['from']} → {fresh[0]['to']} via {via}", msg)
+            self.notify(f"{fresh[0]['from']} -> {fresh[0]['to']} via {via}", msg)
         if action == "block":
             h = hits[0]
             return (f"airlock blocked this request: it carries {h['from']} context into your {h['to']} "
@@ -300,17 +302,8 @@ class Engine:
         return None
 
     def notify(self, title: str, body: str) -> None:
-        if not self.cfg.desktop_notifications:
-            return
-        try:
-            if sys.platform == "darwin":
-                script = f'display notification {json.dumps(body[:200])} with title {json.dumps("airlock: " + title)}'
-                subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            elif sys.platform.startswith("linux"):
-                subprocess.Popen(["notify-send", "airlock: " + title, body[:200]],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+        if self.cfg.desktop_notifications:
+            osutil.notify(title, body)
 
     def audit(self, ctx: Ctx, path: str, blocked: str | None) -> None:
         counts: dict[str, int] = {}

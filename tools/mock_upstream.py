@@ -6,7 +6,18 @@ chunks on purpose, plus a Write tool call that uses them, so the proxy's
 put-back logic gets exercised.
 """
 import json, re, sys
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class _Server(ThreadingHTTPServer):
+    """Skips the reverse-DNS lookup in HTTPServer.server_bind, which can stall startup for
+    half a minute on macOS before the port starts listening."""
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 LOG = sys.argv[2] if len(sys.argv) > 2 else "upstream-received.jsonl"
 PH = re.compile(r"\[\[[A-Z]+_\d+\]\]")
@@ -85,4 +96,4 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 9100
     print(f"mock upstream on :{port}, logging to {LOG}", file=sys.stderr)
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    _Server(("127.0.0.1", port), H).serve_forever()
