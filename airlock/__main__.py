@@ -10,6 +10,8 @@
   python3 -m airlock init                       write your config (work and personal folders)
   python3 -m airlock doctor                     check the setup and say how to fix it
   python3 -m airlock dashboard                  local page: requests, blocks and flags
+  python3 -m airlock allow "Ada Lovelace"       never mask a value (fix a false positive)
+  python3 -m airlock serve --monitor            try it first: log only, send unchanged
 """
 from __future__ import annotations
 
@@ -33,6 +35,8 @@ def _engine(args, need_model: bool) -> Engine:
         cfg.raw["fail_closed"] = False
     if getattr(args, "warn", False):
         cfg.raw["on_cross_identity"] = "warn"
+    if getattr(args, "monitor", False):
+        cfg.raw["mode"] = "monitor"
     lm = None
     lmc = cfg.local_model
     if need_model and lmc.get("enabled") and not getattr(args, "no_llm", False):
@@ -69,7 +73,7 @@ def _start_proxy(args):
     env = dict(os.environ)
     env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     cmd = [sys.executable, "-m", "airlock"] + (["--config", args.config] if args.config else []) + \
-          ["serve", "--port", str(args.port)]
+          ["serve", "--port", str(args.port)] + (["--monitor"] if getattr(args, "monitor", False) else [])
     log = open(log_path, "a", encoding="utf-8")
     proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     deadline = time.time() + 30
@@ -93,6 +97,9 @@ def cmd_run(args):
         if args.no_start:
             sys.exit(f"airlock: nothing listening on {url}. Start it first: airlock serve")
         started = _start_proxy(args)
+    elif args.monitor:
+        print(f"airlock: a proxy is already running on port {args.port}, so --monitor doesn't apply; "
+              "it keeps the mode it was started with", file=sys.stderr)
     env = dict(os.environ, ANTHROPIC_BASE_URL=url)
     if args.identity:
         extra = env.get("ANTHROPIC_CUSTOM_HEADERS", "")
@@ -109,6 +116,31 @@ def cmd_run(args):
         except Exception:  # noqa: BLE001
             started.kill()
     sys.exit(rc)
+
+
+def cmd_allow(args):
+    """Add, remove or list values that airlock never masks."""
+    import json
+    from .admin import write_config
+    path = Path(args.config).expanduser() if args.config else cfgmod.HOME / "config.json"
+    raw = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    current = list(raw.get("allow") or [])
+    if args.list or not args.values:
+        print("\n".join(current) if current else "nothing is on the allow list")
+        return 0
+    keys = {v.casefold() for v in current}
+    if args.remove:
+        drop = {v.strip().casefold() for v in args.values}
+        new = [v for v in current if v.casefold() not in drop]
+        gone = len(current) - len(new)
+        print(f"removed {gone} value(s)" if gone else "none of those were on the allow list")
+    else:
+        new = current + [v.strip() for v in args.values if v.strip() and v.strip().casefold() not in keys]
+        print(f"added {len(new) - len(current)} value(s); airlock won't mask them (secrets are always masked)")
+    raw["allow"] = new
+    write_config(path, raw, force=True)
+    print("A running proxy picks this up on its next request.")
+    return 0
 
 
 def cmd_scan(args):
@@ -164,6 +196,11 @@ def cmd_report(args):
     since = time.time() - args.days * 86400
     s = summarize(eng.home, args.days)
     print(f"Requests in the last {args.days:g} day(s): {s['requests']} ({s['sent']} sent, {s['blocked']} blocked)")
+    mon = s.get("monitor") or {}
+    if mon.get("requests"):
+        print(f"  monitor mode: {mon['requests']} sent unchanged, {mon['would_block']} would have been blocked")
+        for kind, n in mon["would_block_by_kind"].items():
+            print(f"    would block, {kind}: {n}")
     for kind, n in s["blocked_by_kind"].items():
         print(f"  blocked, {kind}: {n}")
     if s["masked_by_type"]:
@@ -222,6 +259,8 @@ def main(argv=None):
     s.add_argument("--no-llm", action="store_true", help="rules only, no local model")
     s.add_argument("--fail-open", action="store_true", help="if the local model fails, send with rules only")
     s.add_argument("--warn", action="store_true", help="flag cross-identity mixing but don't block")
+    s.add_argument("--monitor", action="store_true",
+                   help="send requests unchanged and only log what would be masked or blocked")
     s.add_argument("--dump-dir", help="also save each filtered outbound body here (for demos)")
     s.set_defaults(fn=cmd_serve)
 
@@ -230,6 +269,8 @@ def main(argv=None):
     r.add_argument("--port", type=int, default=8787)
     r.add_argument("--no-start", action="store_true",
                    help="don't start the proxy if it isn't running; fail instead")
+    r.add_argument("--monitor", action="store_true",
+                   help="start the proxy in monitor mode (log only, change nothing)")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     r.set_defaults(fn=cmd_run)
 
@@ -276,6 +317,12 @@ def main(argv=None):
     i.add_argument("--no-prompt", action="store_true", help="don't ask questions; use only the flags")
     i.add_argument("--port", type=int, default=8787, help="proxy port for the setup check")
     i.set_defaults(fn=cmd_init)
+
+    al = sub.add_parser("allow", help="never mask these values (fix false positives)")
+    al.add_argument("values", nargs="*", help="exact values, e.g. \"Ada Lovelace\" or a product name")
+    al.add_argument("--remove", action="store_true", help="take the values off the list")
+    al.add_argument("--list", action="store_true", help="show the list")
+    al.set_defaults(fn=cmd_allow)
 
     d = sub.add_parser("doctor", help="check the setup and say how to fix what's wrong")
     d.add_argument("--port", type=int, default=8787, help="proxy port to check")

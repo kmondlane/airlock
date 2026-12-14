@@ -2,6 +2,12 @@
 
 ## 0.2.0 (unreleased)
 
+New
+- MIT license.
+- Monitor mode (`--monitor`, or `"mode": "monitor"`): requests go out unchanged and the audit log, report and dashboard show what would have been masked or blocked, so you can try airlock on real work before it changes anything.
+- Allow list (`airlock allow VALUE`, `--list`, `--remove`) for false positives. It never unmasks secrets, `.env` values, your denylist or accounts. A running proxy picks up changes on its next request.
+- Custom rules in config.json for your own patterns (ticket IDs, internal hosts, customer numbers), with their own placeholder type and an optional owning identity so they are flagged across identities.
+
 Fixes from a real run with Ollama on Windows
 - Work and personal sessions are told apart again with current Claude Code, which sends the working folder in an early user message instead of the system prompt. Before this, every session fell back to the default identity.
 - A folder is matched to work or personal even when it reaches airlock by a symlink or a Windows short name.

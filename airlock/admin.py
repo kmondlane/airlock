@@ -143,6 +143,12 @@ def check_config(config_path: str | None):
     if not any(i.paths for i in cfg.identities.values()):
         out.append((WARN, "no folders are tagged work or personal, so every session counts as "
                           f"{cfg.default_identity}. Add folders with `airlock init --force`"))
+    rules, allow = cfg.raw.get("custom_rules") or [], cfg.raw.get("allow") or []
+    if rules or allow:
+        out.append((OK, f"{len(rules)} custom rule(s), {len(allow)} value(s) on the allow list"))
+    if cfg.raw.get("mode") == "monitor":
+        out.append((WARN, "monitor mode: requests go out unchanged and nothing is masked. "
+                          "Set \"mode\": \"enforce\" in the config when you're ready"))
     if os.name == "posix":
         mode = path.stat().st_mode
         if mode & (stat.S_IRWXG | stat.S_IRWXO):
@@ -195,6 +201,9 @@ def check_proxy(port: int) -> tuple[str, str]:
         return FAIL, f"something else is using port {port}; stop it or pick another port with --port"
     mode = "fail closed" if info.get("fail_closed") else "FAIL OPEN"
     model = info.get("local_model") or "rules only"
+    if info.get("mode") == "monitor":
+        return WARN, (f"proxy {info.get('version')} running on port {port} in MONITOR mode: "
+                      "nothing is masked, only logged")
     return OK, f"proxy {info.get('version')} running on port {port} ({model}, {mode})"
 
 

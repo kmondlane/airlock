@@ -85,6 +85,43 @@ the `Authorization` header untouched).
 Identity comes from the `--identity` header, else from which configured folder Claude Code is
 working in, else `default_identity`.
 
+### Try it first: monitor mode
+
+`airlock run --monitor -- claude` (or `airlock serve --monitor`) sends every request unchanged
+and only records what airlock *would* have masked or blocked. Use it for a few days on real
+work, check `airlock report` or the dashboard, fix false positives, then drop `--monitor`
+(or set `"mode": "monitor"` / `"enforce"` in config.json). `airlock doctor` warns while
+monitor mode is on, because nothing is protected in it.
+
+### False positives: the allow list
+
+```sh
+airlock allow "Ada Lovelace" "Postgres"   # never mask these exact values
+airlock allow --list
+airlock allow --remove "Postgres"
+```
+
+A running proxy picks up the change on its next request. The allow list never unmasks a
+secret, a `.env` value, your own denylist terms or account emails, or a custom rule's match.
+
+### Your own patterns: custom rules
+
+Ticket IDs, internal hostnames, customer or matter numbers: things only you know are private.
+Add them to config.json; `identity` marks matches as belonging to that identity, so they are
+also flagged if they turn up in the other one.
+
+```json
+"custom_rules": [
+  {"name": "ticket", "pattern": "ACME-[0-9]+", "type": "TICKET", "identity": "work"},
+  {"name": "hosts", "pattern": "[a-z0-9-]+\\.corp\\.acme\\.example", "type": "HOST"},
+  {"name": "vault", "pattern": "vlt_[A-Za-z0-9]{24}", "type": "SECRET"}
+]
+```
+
+`type` is 2 to 12 capital letters and names the placeholder (`[[TICKET_1]]`); `SECRET` also
+keeps the value out of tool calls. Add `"case_sensitive": false` to ignore case. A bad pattern
+stops airlock with the reason, and `airlock doctor` reports it.
+
 ## What it does on each request
 
 1. **Rules** (instant): API keys and tokens for Anthropic, OpenAI, Stripe, AWS, GitHub, Slack,
@@ -144,6 +181,8 @@ never sent, not even masked.
   rules and AI product names.
 - `python3 tests/test_product.py`: `init`, `doctor`, the proxy's health check, `run`
   starting its own proxy, and the dashboard (counts, escaping, host check).
+- `python3 tests/test_features.py`: the allow list (and that it never unmasks secrets),
+  custom rules and their cross-identity flags, live config reload, and monitor mode.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -187,3 +226,7 @@ tools/mock_upstream.py, tools/fake_local_model.py   test doubles
 
 Prior art for the rules-only part: mirage-proxy, KeyClaw, PasteGuard. airlock adds the local
 model pass, fails closed, keeps secrets out of tool calls, and adds identity separation.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

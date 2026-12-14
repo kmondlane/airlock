@@ -41,6 +41,17 @@ DEFAULT_CONFIG = {
     # 8-word overlap blocks needed before a passage counts as shared context
     "shingle_threshold": 5,
     "desktop_notifications": True,
+    # enforce: mask and block as configured. monitor: requests go out unchanged and
+    # the audit log, report and dashboard show what airlock would have masked or blocked.
+    "mode": "enforce",
+    # values that are never masked (false positives: a public name, a product, a library).
+    # Never applies to secrets, or to your own denylist and account entries.
+    "allow": [],
+    # your own patterns, e.g. {"name": "ticket", "pattern": "ACME-[0-9]+", "identity": "work"}.
+    # type (capital letters, default CUSTOM) names the placeholder; type SECRET also keeps
+    # the value out of tool calls. identity marks the value as that identity's, so it is
+    # flagged if it shows up in another one.
+    "custom_rules": [],
 }
 
 
@@ -104,6 +115,13 @@ def load(path: str | None = None) -> Config:
         ident.paths = [str(Path(x).expanduser().resolve()) for x in ident.paths]
         idents[name] = ident
     raw["env_paths"] = [str(Path(x).expanduser().resolve()) for x in raw.get("env_paths", [])]
+    if raw.get("mode", "enforce") not in ("enforce", "monitor"):
+        raise SystemExit(f"airlock: mode must be enforce or monitor, not {raw.get('mode')!r} ({p})")
+    from .detect import compile_custom_rules
+    try:
+        compile_custom_rules(raw.get("custom_rules") or [], set(idents))
+    except ValueError as e:
+        raise SystemExit(f"airlock: {e} ({p})") from None
     lm = raw["local_model"]
     host = urlparse(lm["url"]).hostname or ""
     if lm.get("enabled") and host not in ("127.0.0.1", "localhost", "::1") and not lm.get("allow_remote"):

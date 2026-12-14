@@ -115,11 +115,50 @@ class Engine:
                 self.static[acct] = ("EMAIL", f"account:{ident.name}", ident.name)
         for value, var in detect.load_env_secrets(env_paths).items():
             self.static.setdefault(value, ("SECRET", "env", None))
+        self._load_user_lists(cfg.raw)
+        self._cfg_mtime = self._mtime()
+
+    # allow list and custom rules are re-read when the config file changes, so
+    # `airlock allow ...` takes effect on the next request without a restart
+    def _load_user_lists(self, raw: dict) -> None:
+        self.allow = {str(v).strip().casefold() for v in raw.get("allow") or [] if str(v).strip()}
+        self.custom = detect.compile_custom_rules(raw.get("custom_rules") or [], set(self.cfg.identities))
+
+    def _mtime(self) -> float | None:
+        try:
+            return self.cfg.path.stat().st_mtime if self.cfg.path else None
+        except OSError:
+            return None
+
+    def reload_if_changed(self) -> None:
+        m = self._mtime()
+        if m is None or m == self._cfg_mtime:
+            return
+        self._cfg_mtime = m
+        try:
+            raw = json.loads(self.cfg.path.read_text(encoding="utf-8-sig"))
+            self._load_user_lists({"allow": raw.get("allow"), "custom_rules": raw.get("custom_rules")})
+            self.cfg.raw["allow"], self.cfg.raw["custom_rules"] = raw.get("allow") or [], raw.get("custom_rules") or []
+            self.log("airlock: config changed; reloaded the allow list and custom rules")
+        except (OSError, ValueError) as e:  # keep the old lists; a typo must not open the gate
+            self.log(f"airlock: config changed but couldn't be used ({e}); keeping the previous lists")
+
+    @property
+    def monitor(self) -> bool:
+        return self.cfg.raw.get("mode", "enforce") == "monitor"
+
+    def _allowed(self, s: detect.Span) -> bool:
+        if not self.allow or s.type in detect.SECRET_TYPES:
+            return False
+        if s.source.startswith(("deny:", "account:", "custom:", "env")):
+            return False
+        return s.value.strip().casefold() in self.allow
 
     # ------------------------------------------------------------- text level
     def spans(self, text: str, use_llm: bool, ctx: "Ctx | None" = None) -> list[detect.Span]:
         sp = detect.literal_spans(text, self.vault.literals())
         sp += detect.literal_spans(text, self.static)
+        sp += detect.custom_spans(text, self.custom)
         sp += detect.rule_spans(text)
         if use_llm and self.lm is not None:
             # harness boilerplate (<system-reminder> etc.) gets the rules, not the slow model
@@ -139,6 +178,8 @@ class Engine:
                     raise Blocked("the local model was unsure whether this holds private details. "
                                   "Nothing was sent. Set on_model_unsure to allow to send it with what was found.",
                                   ctx)
+        if self.allow:
+            sp = [x for x in sp if not self._allowed(x)]
         return detect.resolve(sp)
 
     def redact(self, text: str, ctx: Ctx | None, use_llm: bool = False, shingle: bool = False) -> str:
@@ -238,6 +279,7 @@ class Engine:
         return b
 
     def filter_request(self, body: dict, headers) -> Ctx:
+        self.reload_if_changed()
         ctx = Ctx(identity=self.identity_for(headers, body))
         try:
             return self._filter_request(body, ctx)
@@ -317,6 +359,7 @@ class Engine:
         if not hits:
             return None
         action = self.cfg.on_cross_identity
+        label = "monitor" if self.monitor else action
         fresh = []
         for h in hits:
             key = (h["fp"], h["from"], h["to"], via)
@@ -324,10 +367,10 @@ class Engine:
                 continue
             self._live_seen.add(key)
             fresh.append(h)
-            self.ledger.add_event(h["kind"], h["detail"], h["from"], h["to"], via, action)
+            self.ledger.add_event(h["kind"], h["detail"], h["from"], h["to"], via, label)
         if fresh:
             msg = "; ".join(h["detail"] for h in fresh[:4])
-            self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({action}) {fresh[0]['from']} -> "
+            self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({label}) {fresh[0]['from']} -> "
                      f"{fresh[0]['to']} via {via}: {msg}\033[0m")
             self.notify(f"{fresh[0]['from']} -> {fresh[0]['to']} via {via}", msg)
         if action == "block":
@@ -341,7 +384,7 @@ class Engine:
         if self.cfg.desktop_notifications:
             osutil.notify(title, body)
 
-    def audit(self, ctx: Ctx, path: str, blocked: str | None) -> None:
+    def audit(self, ctx: Ctx, path: str, blocked: str | None, would_block: str | None = None) -> None:
         counts: dict[str, int] = {}
         for f in ctx.findings.values():
             counts[f.type] = counts.get(f.type, 0) + 1
@@ -352,6 +395,7 @@ class Engine:
             "images_dropped": ctx.images_dropped,
             # true only when the local model checked everything it was given and was sure
             "local_model": ctx.llm_status == "ok", "local_model_status": ctx.llm_status, "blocked": blocked,
+            **({"mode": "monitor", "would_block": would_block} if self.monitor else {}),
         })
 
     # ------------------------------------------------------------- responses

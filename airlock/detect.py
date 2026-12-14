@@ -160,6 +160,44 @@ def rule_spans(text: str) -> list[Span]:
     return out
 
 
+_CUSTOM_TYPE = re.compile(r"^[A-Z]{2,12}$")
+
+
+def compile_custom_rules(rules: list, identities: set[str] | None = None) -> list[tuple]:
+    """Check and compile custom_rules from the config. Raises ValueError with a fix."""
+    out = []
+    for i, r in enumerate(rules):
+        if not isinstance(r, dict) or not r.get("pattern"):
+            raise ValueError(f"custom_rules[{i}] needs a \"pattern\"")
+        name = str(r.get("name") or f"rule{i + 1}")
+        typ = str(r.get("type") or "CUSTOM")
+        if not _CUSTOM_TYPE.match(typ):
+            raise ValueError(f"custom rule {name!r}: type must be 2 to 12 capital letters, not {typ!r}")
+        owner = r.get("identity")
+        if owner and identities is not None and owner not in identities:
+            raise ValueError(f"custom rule {name!r}: identity {owner!r} isn't one of {sorted(identities)}")
+        try:
+            pat = re.compile(r["pattern"], 0 if r.get("case_sensitive", True) else re.I)
+        except re.error as e:
+            raise ValueError(f"custom rule {name!r}: bad pattern ({e})") from None
+        out.append((name, typ, pat, owner))
+    return out
+
+
+def custom_spans(text: str, rules: list[tuple]) -> list[Span]:
+    out: list[Span] = []
+    if not rules:
+        return out
+    held = [m.span() for m in _PLACEHOLDER.finditer(text)]
+    for name, typ, pat, owner in rules:
+        for m in pat.finditer(text):
+            start, end = m.span()
+            if end <= start or any(start < he and hs < end for hs, he in held):
+                continue
+            out.append(Span(start, end, typ, m.group(0), f"custom:{name}", owner))
+    return out
+
+
 def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -> list[Span]:
     """Exact matches of known values. literals: value -> (type, source, owner)."""
     out: list[Span] = []

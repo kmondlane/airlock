@@ -65,6 +65,8 @@ def summarize(home: Path, days: float = 7) -> dict:
             s = "ok" if e.get("local_model") else "off"
         status[s] += 1
     by_identity: Counter = Counter(e.get("identity") or "?" for e in entries)
+    monitored = [e for e in entries if e.get("mode") == "monitor"]
+    would = [e for e in monitored if e.get("would_block")]
     ledger = Ledger(home)
     try:
         flags = ledger.events(since)
@@ -87,6 +89,10 @@ def summarize(home: Path, days: float = 7) -> dict:
         "flags": [{k: f[k] for k in ("ts", "from_identity", "to_identity", "via", "action", "detail")}
                   for f in flags[-50:]][::-1],
         "shared_count": len(shared),
+        "monitor": {"requests": len(monitored), "would_block": len(would),
+                    "would_block_by_kind": dict(Counter(_reason_kind(e["would_block"]) for e in would)),
+                    "recent": [{"ts": e["ts"], "identity": e.get("identity"), "reason": e["would_block"]}
+                               for e in would[-20:]][::-1]},
     }
 
 
@@ -121,6 +127,14 @@ def render(s: dict) -> str:
     flags = _table(["When", "From", "To", "Via", "Action", "Detail"],
                    [[_when(f["ts"]), f["from_identity"], f["to_identity"], f["via"], f["action"], f["detail"]]
                     for f in s["flags"]], "Nothing crossed over.")
+    mon = s.get("monitor") or {}
+    monitor_html = ""
+    if mon.get("requests"):
+        rows = [[_when(b["ts"]), b["identity"] or "", b["reason"][:160]] for b in mon["recent"]]
+        monitor_html = (f'<h2>Monitor mode</h2><p>{mon["requests"]} request(s) went out unchanged in monitor mode. '
+                        f'{mon["would_block"]} would have been blocked; the masked counts above are what '
+                        'would have been masked.</p>'
+                        + _table(["When", "Identity", "Would block because"], rows, "Nothing would have been blocked."))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -142,6 +156,7 @@ th {{ font-weight: 600; font-size: .85rem }}
 <p class="muted">Last {s['days']:g} days. {html.escape(model_line)}. No private values are shown here.
 Refreshes every 10 seconds. airlock {html.escape(s['version'])}.</p>
 <div class="tiles">{tile_html}</div>
+{monitor_html}
 <div class="grid">
 <div><h2>Masked before sending</h2>{masked}</div>
 <div><h2>Why requests were blocked</h2>{kinds}</div>
