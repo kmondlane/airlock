@@ -6,6 +6,7 @@ filter error refuses the request rather than sending it unfiltered.
 """
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import os
@@ -27,7 +28,7 @@ class _Server(ThreadingHTTPServer):
 
 from urllib.parse import urlparse
 
-from .engine import Blocked, Engine, SSERewriter
+from .engine import Blocked, Ctx, Engine, SSERewriter
 
 FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
 HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding",
@@ -73,6 +74,19 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
                 self.wfile.flush()
 
         def do_GET(self):
+            if self.path.split("?", 1)[0] == "/airlock/health":
+                from . import __version__
+                lm = engine.lm
+                body = json.dumps({"ok": True, "app": "airlock", "version": __version__,
+                                   "mode": engine.cfg.raw.get("mode", "enforce"),
+                                   "local_model": lm.model if lm else None,
+                                   "fail_closed": bool(engine.cfg.fail_closed)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self._forward(None)
 
         def do_HEAD(self):
@@ -84,7 +98,10 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
             path = self.path.split("?", 1)[0]
             if path not in FILTERED:
                 engine.log(f"airlock: refused POST {path} (unknown path, failing closed)")
+                engine.audit(Ctx(identity=engine.identity_for(self.headers, {})), path, "unknown path")
                 return self._error(403, f"airlock: refused {path}; only the Messages API is allowed through")
+            if engine.monitor:
+                return self._monitor(raw, path)
             try:
                 body = json.loads(raw or b"{}")
                 ctx = engine.filter_request(body, self.headers)
@@ -95,9 +112,13 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
                         engine.commit(ctx, "claude-code")
             except Blocked as b:
                 engine.log(f"airlock: BLOCKED {b.reason}")
+                # refusals are logged too, so the report and dashboard count them
+                engine.audit(b.ctx or Ctx(identity=engine.identity_for(self.headers, {})), path, b.reason)
                 return self._error(400, f"airlock: {b.reason}")
             except Exception as e:  # any filter bug fails closed
                 traceback.print_exc()
+                engine.audit(Ctx(identity=engine.identity_for(self.headers, {})), path,
+                             f"filter error ({type(e).__name__})")
                 return self._error(400, f"airlock: filter error ({type(e).__name__}); nothing was sent")
             engine.audit(ctx, path, blocked)
             if blocked:
@@ -111,6 +132,30 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
                 with open(os.path.join(dump_dir, f"{time.time():.3f}.json"), "wb") as f:
                     f.write(out)
             self._forward(out, rewrite=(path == "/v1/messages"))
+
+        def _monitor(self, raw: bytes, path: str):
+            """Monitor mode: check a copy, log what would happen, send the original unchanged."""
+            would = None
+            ctx = None
+            try:
+                body = json.loads(raw or b"{}")
+                ctx = engine.filter_request(copy.deepcopy(body), self.headers)
+                if path == "/v1/messages":
+                    hits = engine.check_cross(ctx)
+                    would = engine.raise_flags(hits, via="claude-code")
+                    engine.commit(ctx, "claude-code")  # it really went out, so remember it
+            except Blocked as b:
+                would, ctx = b.reason, b.ctx
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                would = f"filter error ({type(e).__name__})"
+            ctx = ctx or Ctx(identity=engine.identity_for(self.headers, {}))
+            engine.audit(ctx, path, None, would_block=would)
+            kinds = ", ".join(sorted({f.type for f in ctx.findings.values()}))
+            engine.log(f"airlock: MONITOR [{ctx.identity}] {path} sent unchanged; would mask "
+                       f"{len(ctx.findings)}{f' ({kinds})' if kinds else ''}"
+                       + (f"; WOULD BLOCK: {would}" if would else ""))
+            self._forward(raw, rewrite=False)
 
         def _forward(self, body: bytes | None, rewrite: bool = False):
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}

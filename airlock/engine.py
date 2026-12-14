@@ -22,15 +22,29 @@ from .ledger import Ledger, append_audit
 
 PLACEHOLDER = re.compile(r"\[\[([A-Z]+)_(\d+)\]\]")
 # the whole rest of the line: Windows paths often contain spaces ("C:\\Users\\Alex Doe\\code")
+_CWD_SCAN_MESSAGES = 6
 _CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$", re.M)
 # types that are expected to repeat across identities on one laptop
 _NO_CROSS = {"USER", "IP"}
 
 
 class Blocked(Exception):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, ctx: "Ctx | None" = None):
         super().__init__(reason)
         self.reason = reason
+        self.ctx = ctx  # what was found before the refusal, for the audit log
+
+
+_LLM_RANK = {"off": 0, "ok": 1, "unsure": 2, "failed": 3}
+
+
+def _llm_mark(ctx: "Ctx | None", status: str) -> None:
+    if ctx is None:
+        return
+    if _LLM_RANK[status] > _LLM_RANK[ctx.llm_status]:
+        ctx.llm_status = status
+    if status in ("ok", "unsure"):
+        ctx.llm_used = True
 
 
 class Vault:
@@ -72,7 +86,8 @@ class Ctx:
     findings: dict[str, Finding] = field(default_factory=dict)
     texts_for_shingles: list[str] = field(default_factory=list)
     images_dropped: int = 0
-    llm_used: bool = False
+    llm_used: bool = False      # the local model answered for at least part of the request
+    llm_status: str = "off"     # off | ok | unsure | failed (worst seen across the request)
     pending_entities: list = field(default_factory=list)
     in_system: bool = False
     side_call: bool = False
@@ -100,22 +115,71 @@ class Engine:
                 self.static[acct] = ("EMAIL", f"account:{ident.name}", ident.name)
         for value, var in detect.load_env_secrets(env_paths).items():
             self.static.setdefault(value, ("SECRET", "env", None))
+        self._load_user_lists(cfg.raw)
+        self._cfg_mtime = self._mtime()
+
+    # allow list and custom rules are re-read when the config file changes, so
+    # `airlock allow ...` takes effect on the next request without a restart
+    def _load_user_lists(self, raw: dict) -> None:
+        self.allow = {str(v).strip().casefold() for v in raw.get("allow") or [] if str(v).strip()}
+        self.custom = detect.compile_custom_rules(raw.get("custom_rules") or [], set(self.cfg.identities))
+
+    def _mtime(self) -> float | None:
+        try:
+            return self.cfg.path.stat().st_mtime if self.cfg.path else None
+        except OSError:
+            return None
+
+    def reload_if_changed(self) -> None:
+        m = self._mtime()
+        if m is None or m == self._cfg_mtime:
+            return
+        self._cfg_mtime = m
+        try:
+            raw = json.loads(self.cfg.path.read_text(encoding="utf-8-sig"))
+            self._load_user_lists({"allow": raw.get("allow"), "custom_rules": raw.get("custom_rules")})
+            self.cfg.raw["allow"], self.cfg.raw["custom_rules"] = raw.get("allow") or [], raw.get("custom_rules") or []
+            self.log("airlock: config changed; reloaded the allow list and custom rules")
+        except (OSError, ValueError) as e:  # keep the old lists; a typo must not open the gate
+            self.log(f"airlock: config changed but couldn't be used ({e}); keeping the previous lists")
+
+    @property
+    def monitor(self) -> bool:
+        return self.cfg.raw.get("mode", "enforce") == "monitor"
+
+    def _allowed(self, s: detect.Span) -> bool:
+        if not self.allow or s.type in detect.SECRET_TYPES:
+            return False
+        if s.source.startswith(("deny:", "account:", "custom:", "env")):
+            return False
+        return s.value.strip().casefold() in self.allow
 
     # ------------------------------------------------------------- text level
-    def spans(self, text: str, use_llm: bool) -> list[detect.Span]:
+    def spans(self, text: str, use_llm: bool, ctx: "Ctx | None" = None) -> list[detect.Span]:
         sp = detect.literal_spans(text, self.vault.literals())
         sp += detect.literal_spans(text, self.static)
+        sp += detect.custom_spans(text, self.custom)
         sp += detect.rule_spans(text)
         if use_llm and self.lm is not None:
             # harness boilerplate (<system-reminder> etc.) gets the rules, not the slow model
             for_model = _HARNESS.sub(lambda m: " " * len(m.group(0)), text) if self.cfg.raw.get(
                 "skip_harness_text_in_model", True) else text
             try:
-                sp += self.lm.spans(for_model)
+                found, unsure = self.lm.scan(for_model)
             except detect.LocalModelError as e:
+                _llm_mark(ctx, "failed")
                 if self.cfg.fail_closed:
-                    raise Blocked(f"{e}. Nothing was sent. Start Ollama, or run with --fail-open.") from e
+                    raise Blocked(f"{e}. Nothing was sent. Start Ollama, or run with --fail-open.", ctx) from e
                 self.log(f"airlock: WARNING {e}; continuing with rules only (fail-open)")
+            else:
+                sp += found
+                _llm_mark(ctx, "unsure" if unsure else "ok")
+                if unsure and self.cfg.raw.get("on_model_unsure", "allow") == "block":
+                    raise Blocked("the local model was unsure whether this holds private details. "
+                                  "Nothing was sent. Set on_model_unsure to allow to send it with what was found.",
+                                  ctx)
+        if self.allow:
+            sp = [x for x in sp if not self._allowed(x)]
         return detect.resolve(sp)
 
     def redact(self, text: str, ctx: Ctx | None, use_llm: bool = False, shingle: bool = False) -> str:
@@ -123,9 +187,7 @@ class Engine:
             return text
         if shingle and ctx is not None:
             ctx.texts_for_shingles.append(text)
-        if use_llm and self.lm is not None and ctx is not None:
-            ctx.llm_used = True
-        spans = self.spans(text, use_llm)
+        spans = self.spans(text, use_llm, ctx)
         if not spans:
             return text
         out, pos = [], 0
@@ -179,12 +241,20 @@ class Engine:
         system = body.get("system")
         sys_text = system if isinstance(system, str) else " ".join(
             b.get("text", "") for b in (system or []) if isinstance(b, dict))
-        first_user = ""
-        for m in body.get("messages", [])[:1]:
-            c = m.get("content")
-            first_user = c if isinstance(c, str) else " ".join(
-                b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text")
-        m = _CWD.search(sys_text) or _CWD.search(first_user)
+        m = _CWD.search(sys_text)
+        if not m:
+            # Claude Code moved the "Primary working directory" line out of
+            # the system prompt into a <system-reminder> block in an early
+            # user message (seen in the second message on a real run), so
+            # look through the first few messages, not just the first.
+            for msg in body.get("messages", [])[:_CWD_SCAN_MESSAGES]:
+                c = msg.get("content")
+                text = c if isinstance(c, str) else " ".join(
+                    b.get("text", "") for b in (c or [])
+                    if isinstance(b, dict) and b.get("type") == "text")
+                m = _CWD.search(text)
+                if m:
+                    break
         by_path = self.cfg.identity_for_path(m.group(1) if m else None)
         return by_path or self.cfg.default_identity
 
@@ -209,7 +279,15 @@ class Engine:
         return b
 
     def filter_request(self, body: dict, headers) -> Ctx:
+        self.reload_if_changed()
         ctx = Ctx(identity=self.identity_for(headers, body))
+        try:
+            return self._filter_request(body, ctx)
+        except Blocked as b:
+            b.ctx = b.ctx or ctx
+            raise
+
+    def _filter_request(self, body: dict, ctx: Ctx) -> Ctx:
         system = body.get("system")
         ctx.in_system = True
         if isinstance(system, str):
@@ -281,6 +359,7 @@ class Engine:
         if not hits:
             return None
         action = self.cfg.on_cross_identity
+        label = "monitor" if self.monitor else action
         fresh = []
         for h in hits:
             key = (h["fp"], h["from"], h["to"], via)
@@ -288,10 +367,10 @@ class Engine:
                 continue
             self._live_seen.add(key)
             fresh.append(h)
-            self.ledger.add_event(h["kind"], h["detail"], h["from"], h["to"], via, action)
+            self.ledger.add_event(h["kind"], h["detail"], h["from"], h["to"], via, label)
         if fresh:
             msg = "; ".join(h["detail"] for h in fresh[:4])
-            self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({action}) {fresh[0]['from']} -> "
+            self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({label}) {fresh[0]['from']} -> "
                      f"{fresh[0]['to']} via {via}: {msg}\033[0m")
             self.notify(f"{fresh[0]['from']} -> {fresh[0]['to']} via {via}", msg)
         if action == "block":
@@ -305,7 +384,7 @@ class Engine:
         if self.cfg.desktop_notifications:
             osutil.notify(title, body)
 
-    def audit(self, ctx: Ctx, path: str, blocked: str | None) -> None:
+    def audit(self, ctx: Ctx, path: str, blocked: str | None, would_block: str | None = None) -> None:
         counts: dict[str, int] = {}
         for f in ctx.findings.values():
             counts[f.type] = counts.get(f.type, 0) + 1
@@ -313,7 +392,10 @@ class Engine:
             "ts": time.time(), "path": path, "identity": ctx.identity, "redacted": counts,
             "placeholders": sorted({self.vault.by_value[f.value] for f in ctx.findings.values()
                                     if f.value in self.vault.by_value}),
-            "images_dropped": ctx.images_dropped, "local_model": ctx.llm_used, "blocked": blocked,
+            "images_dropped": ctx.images_dropped,
+            # true only when the local model checked everything it was given and was sure
+            "local_model": ctx.llm_status == "ok", "local_model_status": ctx.llm_status, "blocked": blocked,
+            **({"mode": "monitor", "would_block": would_block} if self.monitor else {}),
         })
 
     # ------------------------------------------------------------- responses

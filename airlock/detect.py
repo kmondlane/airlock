@@ -69,6 +69,30 @@ _rule("home-user", "USER", r"(?:/Users/|/home/)([A-Za-z0-9._\-]+)", 1)
 _rule("home-user-win", "USER",
       r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)([^\\/\r\n\t\"'`:*?<>|]+?)(?=\\|/|[\r\n\t\"'`]|$)", 1, re.M)
 
+# Backstop for the local model: "<common given name> <Capitalised word>" is a person's full name.
+_GIVEN = sorted({w for line in (Path(__file__).parent / "data" / "given_names.txt").read_text(
+    encoding="utf-8").splitlines() if not line.startswith("#") for w in line.split()}, key=len, reverse=True)
+_SURNAME = r"(?:Mc|Mac|O'|O’|D'|(?:Van|Von|van|von|De|de|Da|da|Di|di|Del|del|Le|La|Du|du) |Di|De)?[A-Z][a-zà-ÿ]+(?:-[A-Z][a-zà-ÿ]+)?"
+_rule("person-name", "PERSON", r"(?<![\w@./\-])(?:" + "|".join(_GIVEN) + r")(?: [A-Z]\.)? " + _SURNAME + r"(?![\w@\-])")
+# Words that follow a given name but aren't surnames ("Tom Ford" stays a name; "Jan Feb", "Mark As" don't)
+_NOT_SURNAME = {"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "january",
+                "february", "march", "april", "june", "july", "august", "september", "october", "november",
+                "december", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "as",
+                "and", "or", "the", "is", "in", "on", "at", "to", "for", "of", "said", "says", "will", "can",
+                "street", "st", "avenue", "ave", "road", "rd", "university", "college", "school", "hospital",
+                "inc", "llc", "ltd", "corp", "group", "labs", "code", "api", "app", "id"}
+
+# AI models, assistants and products are never private, wherever they appear
+# (e.g. a "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" trailer)
+NOT_PRIVATE = re.compile(
+    r"\b(?:claude|opus|sonnet|haiku|fable|anthropic|openai|chatgpt|gpt-?\d*|gemini|llama|mistral|qwen|"
+    r"copilot|cursor|codex|ollama|deepseek|grok)\b", re.I)
+
+
+def not_private(value: str) -> bool:
+    return bool(NOT_PRIVATE.search(value))
+
+
 _NOT_SECRET_VALUES = re.compile(
     r"^(?:\$\{?[\w.]+\}?|process\.env.*|os\.environ.*|getenv.*|env\..*|true|false|null|none|"
     r"undefined|\[\[[A-Z]+_\d+\]\]|<[^>]*>|\*+|x+|\.+|your[_\-].*|changeme|example.*|"
@@ -126,10 +150,51 @@ def rule_spans(text: str) -> list[Span]:
             elif name in ("home-user", "home-user-win"):
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
                     continue
+            elif name == "person-name":
+                if not_private(value) or value.split()[-1].lower().strip(".") in _NOT_SURNAME:
+                    continue
             elif name == "email":
                 if value.lower().startswith(("noreply@", "no-reply@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
                     continue
             out.append(Span(start, end, typ, value, name))
+    return out
+
+
+_CUSTOM_TYPE = re.compile(r"^[A-Z]{2,12}$")
+
+
+def compile_custom_rules(rules: list, identities: set[str] | None = None) -> list[tuple]:
+    """Check and compile custom_rules from the config. Raises ValueError with a fix."""
+    out = []
+    for i, r in enumerate(rules):
+        if not isinstance(r, dict) or not r.get("pattern"):
+            raise ValueError(f"custom_rules[{i}] needs a \"pattern\"")
+        name = str(r.get("name") or f"rule{i + 1}")
+        typ = str(r.get("type") or "CUSTOM")
+        if not _CUSTOM_TYPE.match(typ):
+            raise ValueError(f"custom rule {name!r}: type must be 2 to 12 capital letters, not {typ!r}")
+        owner = r.get("identity")
+        if owner and identities is not None and owner not in identities:
+            raise ValueError(f"custom rule {name!r}: identity {owner!r} isn't one of {sorted(identities)}")
+        try:
+            pat = re.compile(r["pattern"], 0 if r.get("case_sensitive", True) else re.I)
+        except re.error as e:
+            raise ValueError(f"custom rule {name!r}: bad pattern ({e})") from None
+        out.append((name, typ, pat, owner))
+    return out
+
+
+def custom_spans(text: str, rules: list[tuple]) -> list[Span]:
+    out: list[Span] = []
+    if not rules:
+        return out
+    held = [m.span() for m in _PLACEHOLDER.finditer(text)]
+    for name, typ, pat, owner in rules:
+        for m in pat.finditer(text):
+            start, end = m.span()
+            if end <= start or any(start < he and hs < end for hs, he in held):
+                continue
+            out.append(Span(start, end, typ, m.group(0), f"custom:{name}", owner))
     return out
 
 
@@ -191,20 +256,38 @@ class LocalModelError(Exception):
 
 _LLM_PROMPT = """You are a privacy filter running on the user's own computer.
 Find every substring in the TEXT that is private and must not be sent to a cloud AI:
-- names of real people (PERSON)
+- names of real people (PERSON), including people who are only mentioned in notes, meeting
+  notes, emails or chat, and every name in a list, table or CSV row
 - names of companies, clients, customers or internal projects (ORG)
 - street addresses (ADDRESS)
 - account, customer, invoice or case numbers, and anything else confidential (OTHER)
-In CSV files, tables and lists, check every row and every column: a name in a row is a PERSON
-even with no sentence around it, and each row can hold several private values.
-Do NOT list programming keywords, public library or product names, file names, or generic words.
+Do NOT list programming keywords, public library or product names, AI models or assistants
+(Claude, GPT, Gemini and the like), file names, or generic words.
 Copy each substring exactly as it appears in the TEXT.
 Answer with JSON only, in this shape: {"private": [{"text": "...", "type": "PERSON"}], "unsure": false}
-Set "unsure" to true if you cannot tell whether the TEXT holds private details."""
+Most text has nothing private: then answer {"private": [], "unsure": false}.
+Set "unsure" to true only when you see something that might be private and cannot decide."""
 
 _LLM_TYPES = {"PERSON", "ORG", "ADDRESS", "OTHER"}
 _STOP = {"the", "and", "user", "admin", "test", "example", "true", "false", "null", "none",
          "claude", "anthropic", "openai", "python", "javascript", "github", "google", "json"}
+
+
+def clean_model_items(raw, chunk: str) -> list[tuple[str, str]]:
+    """Keep only what the model listed that really occurs in the chunk and could be private."""
+    items: list[tuple[str, str]] = []
+    for it in raw if isinstance(raw, list) else []:
+        if not isinstance(it, dict):
+            continue
+        t, typ = str(it.get("text", "")).strip(), str(it.get("type", "OTHER")).upper()
+        if typ not in _LLM_TYPES:
+            typ = "OTHER"
+        if len(t) < 3 or t.lower() in _STOP or t not in chunk or t.startswith("[[") or not_private(t):
+            continue
+        if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in t):
+            continue
+        items.append((t, typ))
+    return items
 
 
 class LocalModel:
@@ -236,7 +319,8 @@ class LocalModel:
             chunks.append(cur)
         return chunks
 
-    def _ask(self, chunk: str) -> list[tuple[str, str]]:
+    def _ask(self, chunk: str) -> tuple[list[tuple[str, str]], bool]:
+        """(private substrings with their types, whether the model said it was unsure)."""
         key = hashlib.sha256(chunk.encode()).hexdigest()
         with self._lock:
             if key in self._cache:
@@ -261,39 +345,34 @@ class LocalModel:
         self.calls += 1
         if not isinstance(data, dict) or not isinstance(data.get("private", []), list):
             raise LocalModelError("local model returned an unexpected shape")
-        if data.get("unsure") is True:
-            raise LocalModelError("local model said it was unsure")
-        items: list[tuple[str, str]] = []
-        for it in data.get("private", []):
-            if not isinstance(it, dict):
-                continue
-            t, typ = str(it.get("text", "")).strip(), str(it.get("type", "OTHER")).upper()
-            if typ not in _LLM_TYPES:
-                typ = "OTHER"
-            # only keep substrings that really occur; drop junk
-            if len(t) < 3 or t.lower() in _STOP or t not in chunk or t.startswith("[["):
-                continue
-            if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in t):
-                continue
-            items.append((t, typ))
+        # "unsure" no longer fails the request by itself: small models say it about plain text.
+        # The engine decides what to do with it (config on_model_unsure).
+        result = (clean_model_items(data.get("private", []), chunk), data.get("unsure") is True)
         with self._lock:
-            self._cache[key] = items
-        return items
+            self._cache[key] = result
+        return result
 
     def spans(self, text: str) -> list[Span]:
+        return self.scan(text)[0]
+
+    def scan(self, text: str) -> tuple[list[Span], bool]:
+        """Spans the model found, and whether it was unsure about any chunk."""
         out: list[Span] = []
         found: dict[str, str] = {}
+        unsure = False
         for chunk in self._chunks(text):
             if not chunk.strip():
                 continue
-            for t, typ in self._ask(chunk):
+            items, u = self._ask(chunk)
+            unsure = unsure or u
+            for t, typ in items:
                 found[t] = typ
         for t, typ in found.items():
             i = text.find(t)
             while i != -1:
                 out.append(Span(i, i + len(t), typ, t, "llm"))
                 i = text.find(t, i + len(t))
-        return out
+        return out, unsure
 
 
 def resolve(spans: list[Span]) -> list[Span]:

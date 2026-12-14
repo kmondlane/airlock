@@ -15,43 +15,60 @@ That covers the agent and also note takers (Otter, Granola, Fireflies) you use a
 Built at the Sundai Club security hack (Dec 13, 2026), from the "local model filters what the
 remote model sees" open problem in Vitalik Buterin's *Secure LLMs* post.
 
-## Setup (2 minutes)
+## Setup (5 minutes)
+
+You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has no other dependencies.
 
 ```sh
-git clone <this repo> && cd airlock          # Python 3.10+, no dependencies
-ollama pull qwen2.5:3b                       # the local model (any small instruct model works)
-bin/airlock serve                            # terminal 1: proxy on 127.0.0.1:8787
-bin/airlock run --identity work -- claude    # terminal 2: Claude Code through it
+pipx install git+https://github.com/kmondlane/airlock   # or: pip install --user git+https://...
+ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
+airlock init                                            # which folders are work, which are personal
+airlock doctor                                          # checks everything and says how to fix it
+cd ~/code/some-project && airlock run -- claude         # Claude Code through airlock
 ```
+
+`airlock run` starts the proxy for that session if it isn't already running, and stops it when
+Claude Code exits. To keep one proxy running for every session, run `airlock serve` in its own
+terminal (then `run` uses it). `airlock dashboard --open` shows what airlock masked and blocked,
+and any crossings between identities, on a local page. It never shows the private values.
+
+`airlock init` asks for your work and personal folders, the work names that must never reach
+personal sessions (company, clients, code names) and your email addresses, then writes
+`~/.airlock/config.json` readable only by you. Use flags instead of questions with
+`airlock init --no-prompt --work-path ~/code/acme --work-term "Acme Labs" --work-account me@acme.com`.
 
 ### Windows (PowerShell)
 
-Needs Python 3.10+ (`py -3 --version`), Git and [Ollama](https://ollama.com). Run each line on its own.
+Install Python from python.org (tick "Add to PATH"), then Ollama and pipx (`py -m pip install --user pipx`, then `py -m pipx ensurepath` and open a new window). Run each line on its own:
 
 ```powershell
-git clone https://github.com/kmondlane/airlock
-cd airlock
+pipx install git+https://github.com/kmondlane/airlock
 ollama pull qwen2.5:3b
-.\bin\airlock.cmd serve
+airlock init
+airlock doctor
+cd C:\path\to\your\project
+airlock run -- claude
 ```
 
-Leave that window open. In a second window, go to the project you want to work in and run:
+### From a checkout (no install)
 
-```powershell
-C:\path\to\airlock\bin\airlock.cmd run --identity work -- claude
+```sh
+git clone https://github.com/kmondlane/airlock && cd airlock
+bin/airlock doctor            # Windows: .\bin\airlock.cmd doctor
+bin/airlock run -- claude
 ```
 
-Later, `.\bin\airlock.cmd report` lists anything that crossed between identities. If Ollama
-isn't running, airlock refuses to send anything: start the Ollama app and try again. On Windows
+`airlock report` lists anything that crossed between identities. If Ollama isn't running,
+airlock refuses to send anything: start the Ollama app and try again (`airlock doctor` says so). On Windows
 `run` waits for Claude Code and returns its exit code, alerts show as a toast (or a tray
 balloon), and paths like `C:\Users\you\code`, `C:/Users/you/code` and `/c/Users/you/code` all
-match. From Git Bash, `bin/airlock` works too.
+match.
 
 `run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus an identity header) and starts
 the command. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
 the `Authorization` header untouched).
 
-Configure identities in `~/.airlock/config.json` (on Windows, `$HOME\.airlock\config.json`; see `demo/airlock.config.json`):
+`airlock init` writes `~/.airlock/config.json` (on Windows, `$HOME\.airlock\config.json`). You can also edit it by hand; see `demo/airlock.config.json`:
 
 ```json
 {
@@ -68,6 +85,43 @@ Configure identities in `~/.airlock/config.json` (on Windows, `$HOME\.airlock\co
 Identity comes from the `--identity` header, else from which configured folder Claude Code is
 working in, else `default_identity`.
 
+### Try it first: monitor mode
+
+`airlock run --monitor -- claude` (or `airlock serve --monitor`) sends every request unchanged
+and only records what airlock *would* have masked or blocked. Use it for a few days on real
+work, check `airlock report` or the dashboard, fix false positives, then drop `--monitor`
+(or set `"mode": "monitor"` / `"enforce"` in config.json). `airlock doctor` warns while
+monitor mode is on, because nothing is protected in it.
+
+### False positives: the allow list
+
+```sh
+airlock allow "Ada Lovelace" "Postgres"   # never mask these exact values
+airlock allow --list
+airlock allow --remove "Postgres"
+```
+
+A running proxy picks up the change on its next request. The allow list never unmasks a
+secret, a `.env` value, your own denylist terms or account emails, or a custom rule's match.
+
+### Your own patterns: custom rules
+
+Ticket IDs, internal hostnames, customer or matter numbers: things only you know are private.
+Add them to config.json; `identity` marks matches as belonging to that identity, so they are
+also flagged if they turn up in the other one.
+
+```json
+"custom_rules": [
+  {"name": "ticket", "pattern": "ACME-[0-9]+", "type": "TICKET", "identity": "work"},
+  {"name": "hosts", "pattern": "[a-z0-9-]+\\.corp\\.acme\\.example", "type": "HOST"},
+  {"name": "vault", "pattern": "vlt_[A-Za-z0-9]{24}", "type": "SECRET"}
+]
+```
+
+`type` is 2 to 12 capital letters and names the placeholder (`[[TICKET_1]]`); `SECRET` also
+keeps the value out of tool calls. Add `"case_sensitive": false` to ignore case. A bad pattern
+stops airlock with the reason, and `airlock doctor` reports it.
+
 ## What it does on each request
 
 1. **Rules** (instant): API keys and tokens for Anthropic, OpenAI, Stripe, AWS, GitHub, Slack,
@@ -76,7 +130,9 @@ working in, else `default_identity`.
    paths; every value in your `.env` files; your denylist terms and account emails.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
-   Down, slow, malformed or "unsure" → the request is refused (`--fail-open` to override).
+   Down, slow or malformed → the request is refused (`--fail-open` to override).
+   Small models often answer "unsure" about plain text; that is recorded and the request goes on with
+   what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
 3. **Placeholders** are stable for the session, so the model can still reason ("email
    `[[EMAIL_2]]` belongs to `[[PERSON_1]]`").
 4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
@@ -86,6 +142,8 @@ working in, else `default_identity`.
 5. **Images and PDFs** can't be checked as text, so they are replaced with a note (`allow_images`).
 6. **Fail closed**: unknown POST paths, filter errors and model failures all refuse the request.
 7. **Audit**: `~/.airlock/audit.jsonl` records counts and placeholders per request, never values.
+   Refused requests are logged too, with the reason in `blocked`. `local_model` is true only when
+   the model checked the text and was sure; `local_model_status` says `ok`, `unsure`, `failed` or `off`.
 
 ## Cross-contamination between identities
 
@@ -119,6 +177,12 @@ never sent, not even masked.
   model). They check no private value crosses the wire, answers are rebuilt, secrets stay out
   of tool calls, model failure refuses requests, work passages are blocked in personal
   sessions, note-taker crossings are flagged, and the audit log holds no raw values.
+- `python3 tests/test_detection.py`: the local model's "unsure" answers, audit fields, name
+  rules and AI product names.
+- `python3 tests/test_product.py`: `init`, `doctor`, the proxy's health check, `run`
+  starting its own proxy, and the dashboard (counts, escaping, host check).
+- `python3 tests/test_features.py`: the allow list (and that it never unmasks secrets),
+  custom rules and their cross-identity flags, live config reload, and monitor mode.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -141,8 +205,10 @@ Does not protect against:
 - Note-taker coverage is via exports and watched folders, not those apps' own network traffic.
 
 Tested here: real Claude Code 2.1 runs through the proxy against a mock API (masking,
-identity routing, blocking), plus the offline suite. Not tested here: real Ollama (the build
-machine couldn't download models), and real Anthropic responses. Try both before you demo.
+identity routing, blocking), plus the offline suite on Linux, macOS and Windows. A first run
+with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0 and not yet re-run
+with real Ollama. Real Anthropic responses haven't been tested. Run `airlock doctor` and try
+both before you demo.
 
 ## Layout
 
@@ -152,9 +218,15 @@ airlock/engine.py   masking, putting values back (incl. streamed), identity and 
 airlock/ledger.py   hashed provenance ledger (sqlite)
 airlock/proxy.py    the HTTP proxy (stdlib only)
 airlock/ask.py      strict "smallest question" mode
+airlock/admin.py    `init` and `doctor`
+airlock/dashboard.py  local dashboard and the numbers behind `report`
 tools/tap.py        wiretap for demos
 tools/mock_upstream.py, tools/fake_local_model.py   test doubles
 ```
 
 Prior art for the rules-only part: mirage-proxy, KeyClaw, PasteGuard. airlock adds the local
 model pass, fails closed, keeps secrets out of tool calls, and adds identity separation.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
