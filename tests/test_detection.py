@@ -131,5 +131,47 @@ class ModelNames(unittest.TestCase):
         self.assertEqual(eng.redact(text, engine.Ctx(identity="work"), use_llm=True), text)
 
 
+
+class IdentityFromRequest(unittest.TestCase):
+    """Current Claude Code sends the working folder in a <system-reminder> inside an
+    early user message, not in the system prompt. Found on a real Windows run."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        work = self.tmp / "work-repo"
+        work.mkdir()
+        (self.tmp / "config.json").write_text(json.dumps({"default_identity": "personal",
+            "identities": {"work": {"paths": [str(work)]}, "personal": {"paths": []}}}))
+        cfg = cfgmod.load(str(self.tmp / "config.json"))
+        self.eng = engine.Engine(cfg, self.tmp, None, log=lambda m: None)
+        self.work = work
+
+    def body(self, messages, system="You are Claude Code, Anthropic's official CLI for Claude."):
+        return {"model": "claude", "system": [{"type": "text", "text": system}], "messages": messages}
+
+    def test_cwd_in_second_message_is_found(self):
+        reminder = ("<system-reminder>\n# Environment\n - Primary working directory: "
+                    f"{self.work}\n - Platform: win32\n</system-reminder>")
+        body = self.body([
+            {"role": "user", "content": [{"type": "text", "text": "<system-reminder>skills list</system-reminder>"}]},
+            {"role": "user", "content": [{"type": "text", "text": reminder},
+                                         {"type": "text", "text": "summarise customers.csv"}]},
+        ])
+        self.assertEqual(self.eng.identity_for({}, body), "work")
+
+    def test_cwd_in_system_prompt_still_works(self):
+        body = self.body([{"role": "user", "content": "hi"}],
+                         system=f"Working directory: {self.work}\nPlatform: linux")
+        self.assertEqual(self.eng.identity_for({}, body), "work")
+
+    def test_no_cwd_uses_default(self):
+        body = self.body([{"role": "user", "content": "hi"}])
+        self.assertEqual(self.eng.identity_for({}, body), "personal")
+
+    def test_header_wins(self):
+        body = self.body([{"role": "user", "content": f"Working directory: {self.work}"}])
+        self.assertEqual(self.eng.identity_for({"x-airlock-identity": "personal"}, body), "personal")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

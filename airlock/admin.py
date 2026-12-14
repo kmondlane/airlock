@@ -100,7 +100,10 @@ def cmd_init(args) -> int:
     for m in missing:
         print(f"  note: {m} doesn't exist yet")
     print("\nChecking your setup:\n")
-    return run_doctor(str(path), port=8787)
+    # The config is written, so init itself succeeded. The checks are advice:
+    # a busy port or a model that isn't pulled yet shouldn't make init "fail".
+    run_doctor(str(path), port=getattr(args, "port", 8787))
+    return 0
 
 
 # ------------------------------------------------------------------ doctor
@@ -185,9 +188,11 @@ def check_proxy(port: int) -> tuple[str, str]:
     try:
         info = _get_json(f"http://127.0.0.1:{port}/airlock/health")
     except Exception:  # noqa: BLE001
-        return FAIL, f"something else is using port {port}; stop it or run airlock with --port"
+        return FAIL, (f"port {port} is in use by something that isn't airlock {__version__} "
+                      f"(an older airlock proxy counts; restart it with `airlock serve`), "
+                      "or pick another port with --port")
     if info.get("app") != "airlock":
-        return FAIL, f"something else is using port {port}; stop it or run airlock with --port"
+        return FAIL, f"something else is using port {port}; stop it or pick another port with --port"
     mode = "fail closed" if info.get("fail_closed") else "FAIL OPEN"
     model = info.get("local_model") or "rules only"
     return OK, f"proxy {info.get('version')} running on port {port} ({model}, {mode})"

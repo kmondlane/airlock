@@ -274,6 +274,7 @@ def main(argv=None):
     i.add_argument("--model", default="qwen2.5:3b", help="local model name in Ollama")
     i.add_argument("--force", action="store_true", help="replace an existing config (keeps a .bak)")
     i.add_argument("--no-prompt", action="store_true", help="don't ask questions; use only the flags")
+    i.add_argument("--port", type=int, default=8787, help="proxy port for the setup check")
     i.set_defaults(fn=cmd_init)
 
     d = sub.add_parser("doctor", help="check the setup and say how to fix what's wrong")

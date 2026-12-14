@@ -22,6 +22,7 @@ from .ledger import Ledger, append_audit
 
 PLACEHOLDER = re.compile(r"\[\[([A-Z]+)_(\d+)\]\]")
 # the whole rest of the line: Windows paths often contain spaces ("C:\\Users\\Alex Doe\\code")
+_CWD_SCAN_MESSAGES = 6
 _CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$", re.M)
 # types that are expected to repeat across identities on one laptop
 _NO_CROSS = {"USER", "IP"}
@@ -199,12 +200,20 @@ class Engine:
         system = body.get("system")
         sys_text = system if isinstance(system, str) else " ".join(
             b.get("text", "") for b in (system or []) if isinstance(b, dict))
-        first_user = ""
-        for m in body.get("messages", [])[:1]:
-            c = m.get("content")
-            first_user = c if isinstance(c, str) else " ".join(
-                b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text")
-        m = _CWD.search(sys_text) or _CWD.search(first_user)
+        m = _CWD.search(sys_text)
+        if not m:
+            # Claude Code moved the "Primary working directory" line out of
+            # the system prompt into a <system-reminder> block in an early
+            # user message (seen in the second message on a real run), so
+            # look through the first few messages, not just the first.
+            for msg in body.get("messages", [])[:_CWD_SCAN_MESSAGES]:
+                c = msg.get("content")
+                text = c if isinstance(c, str) else " ".join(
+                    b.get("text", "") for b in (c or [])
+                    if isinstance(b, dict) and b.get("type") == "text")
+                m = _CWD.search(text)
+                if m:
+                    break
         by_path = self.cfg.identity_for_path(m.group(1) if m else None)
         return by_path or self.cfg.default_identity
 

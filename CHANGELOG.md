@@ -2,6 +2,10 @@
 
 ## 0.2.0 (unreleased)
 
+Fixes from a real run with Ollama on Windows
+- Work and personal sessions are told apart again with current Claude Code, which sends the working folder in an early user message instead of the system prompt. Before this, every session fell back to the default identity.
+- `airlock init` succeeds once the config is written, even when the setup check finds a problem such as port 8787 being taken by an older proxy; it takes `--port` for that check.
+
 Setup and everyday use
 - Install with `pipx install git+https://github.com/kmondlane/airlock`; the `airlock` command works on macOS, Linux and Windows.
 - `airlock init` writes your config (work and personal folders, work names, email addresses), readable only by you, and won't overwrite an existing one without `--force` (which keeps a `.bak`).

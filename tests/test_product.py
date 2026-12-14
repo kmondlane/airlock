@@ -107,6 +107,18 @@ class Init(Base):
         self.assertEqual(json.loads((cfg.parent / "config.json.bak").read_text()), data)
         self.assertEqual(json.loads(cfg.read_text())["default_identity"], "work")
 
+    def test_init_succeeds_when_port_is_taken(self):
+        # Something that isn't airlock 0.2 holds the port (like an older proxy).
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        self.addCleanup(busy.close)
+        port = busy.getsockname()[1]
+        out = self.airlock("init", "--no-prompt", "--port", str(port))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Wrote", out.stdout)
+        self.assertIn(f"port {port} is in use", out.stdout)
+
     def test_init_rejects_unknown_default(self):
         out = self.airlock("init", "--no-prompt", "--default-identity", "office")
         self.assertEqual(out.returncode, 2)
