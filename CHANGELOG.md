@@ -11,6 +11,7 @@ New
 - Custom rules in config.json for your own patterns (ticket IDs, internal hosts, customer numbers), with their own placeholder type and an optional owning identity so they are flagged across identities.
 
 Fixes from a real run with Ollama on Windows
+- `tests/test_e2e.py` picks free ports and its own config, so it passes with Ollama or an airlock proxy already running.
 - Work and personal sessions are told apart again with current Claude Code, which sends the working folder in an early user message instead of the system prompt. Before this, every session fell back to the default identity.
 - A folder is matched to work or personal even when it reaches airlock by a symlink or a Windows short name.
 - `airlock init` succeeds once the config is written, even when the setup check finds a problem such as port 8787 being taken by an older proxy; it takes `--port` for that check.
