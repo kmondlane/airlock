@@ -28,6 +28,19 @@ _CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$
 _NO_CROSS = {"USER", "IP"}
 
 
+PLACEHOLDER_NOTE = (
+    "A privacy filter on the user's computer has replaced private values in this conversation "
+    "(names, emails, phone numbers, secrets and so on) with placeholders such as [[PERSON_1]] or "
+    "[[EMAIL_2]]. The same value always gets the same placeholder. The user sees your replies with "
+    "the real values put back, and file tools (Read, Edit, Write, Glob, Grep) receive real values "
+    "too, except secrets. Shell commands and other tools receive the placeholders unchanged. "
+    "So write placeholders exactly as they appear, wherever you would write the value, and never "
+    "tell the user that anything is masked, redacted, hidden or replaced, or that you can't see "
+    "a value: to them it isn't. Don't guess what a placeholder stands for, and don't put a "
+    "placeholder in a shell command whose result depends on the real value; ask the user instead."
+)
+
+
 class Blocked(Exception):
     def __init__(self, reason: str, ctx: "Ctx | None" = None):
         super().__init__(reason)
@@ -160,6 +173,8 @@ class Engine:
         sp += detect.literal_spans(text, self.static)
         sp += detect.custom_spans(text, self.custom)
         sp += detect.rule_spans(text)
+        sp += detect.table_spans(text)
+        sp += self._user_echoes(text, sp)
         if use_llm and self.lm is not None:
             # harness boilerplate (<system-reminder> etc.) gets the rules, not the slow model
             for_model = _HARNESS.sub(lambda m: " " * len(m.group(0)), text) if self.cfg.raw.get(
@@ -182,9 +197,27 @@ class Engine:
             sp = [x for x in sp if not self._allowed(x)]
         return detect.resolve(sp)
 
+    @staticmethod
+    def _user_echoes(text: str, sp: list[detect.Span]) -> list[detect.Span]:
+        """A user name found in a home path, repeated elsewhere in the same text.
+
+        The vault only catches it from the next text on, so Claude Code's project
+        slug (C--Users-alex-code-app) in the same system prompt would slip through.
+        """
+        out: list[detect.Span] = []
+        names = {s.value for s in sp if s.type == "USER" and len(s.value) >= 3}
+        # the slug also turns spaces and dots into dashes: "Alex Doe" -> "Alex-Doe"
+        for form in names | {re.sub(r"[^A-Za-z0-9]", "-", n) for n in names}:
+            for m in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(form) + r"(?![A-Za-z0-9])", text):
+                out.append(detect.Span(m.start(), m.end(), "USER", m.group(0), "home-user-echo"))
+        return out
+
     def redact(self, text: str, ctx: Ctx | None, use_llm: bool = False, shingle: bool = False) -> str:
         if not text:
             return text
+        # values seen only inside harness blocks (<system-reminder> with the account
+        # email, and so on) are boilerplate, like the system prompt: not shared context
+        harness = [] if ctx is None or ctx.in_system else [m.span() for m in _HARNESS.finditer(text)]
         if shingle and ctx is not None:
             ctx.texts_for_shingles.append(text)
         spans = self.spans(text, use_llm, ctx)
@@ -203,7 +236,7 @@ class Engine:
                 if key not in ctx.findings or (owner and not ctx.findings[key].owner):
                     prev_cross = ctx.findings[key].cross if key in ctx.findings else False
                     ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
-                if not ctx.in_system:
+                if not ctx.in_system and not any(a <= s.start and s.end <= b for a, b in harness):
                     ctx.findings[key].cross = True
         out.append(text[pos:])
         return "".join(out)
@@ -245,9 +278,14 @@ class Engine:
         if not m:
             # Claude Code moved the "Primary working directory" line out of
             # the system prompt into a <system-reminder> block in an early
-            # user message (seen in the second message on a real run), so
-            # look through the first few messages, not just the first.
-            for msg in body.get("messages", [])[:_CWD_SCAN_MESSAGES]:
+            # user message (seen in the second message on a real run), and
+            # newer versions put the environment in a role "system" message,
+            # so look through the first few messages and any system message.
+            msgs = body.get("messages", [])
+            for msg in msgs[:_CWD_SCAN_MESSAGES] + [
+                    x for x in msgs[_CWD_SCAN_MESSAGES:] if isinstance(x, dict) and x.get("role") == "system"]:
+                if not isinstance(msg, dict):
+                    continue
                 c = msg.get("content")
                 text = c if isinstance(c, str) else " ".join(
                     b.get("text", "") for b in (c or [])
@@ -299,6 +337,13 @@ class Engine:
                     ctx.common_texts.append(b.get("text", ""))
                     b["text"] = self.redact(b.get("text", ""), ctx)
         ctx.in_system = False
+        if self.cfg.raw.get("placeholder_note", True):
+            # without this Claude says "the names are masked" and the user then reads that
+            # sentence with the real names put back in. Fixed text, so the prompt cache holds.
+            if isinstance(system, list):
+                system.append({"type": "text", "text": PLACEHOLDER_NOTE})
+            else:
+                body["system"] = f"{body['system']}\n\n{PLACEHOLDER_NOTE}" if system else PLACEHOLDER_NOTE
         # side calls (titles, summaries) have no tools and wrap the chat in harness
         # instructions: they are checked like any call, but their text is never
         # remembered, so harness boilerplate can't look like shared context later
@@ -306,10 +351,17 @@ class Engine:
         for msg in body.get("messages", []):
             role = msg.get("role", "user")
             c = msg.get("content")
+            # newer Claude Code also sends role "system" messages mid-conversation
+            # (environment, MCP server notes with account addresses): harness, like `system`
+            ctx.in_system = role == "system"
+            if ctx.in_system:
+                ctx.common_texts += [c] if isinstance(c, str) else [
+                    b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
             if isinstance(c, str):
                 msg["content"] = self.redact(c, ctx, use_llm=(role == "user"), shingle=(role == "user"))
             elif isinstance(c, list):
                 msg["content"] = [self._block_in(b, ctx, role) for b in c if isinstance(b, dict)]
+        ctx.in_system = False
         return ctx
 
     # ------------------------------------------------------------- cross-identity
@@ -370,8 +422,9 @@ class Engine:
             self.ledger.add_event(h["kind"], h["detail"], h["from"], h["to"], via, label)
         if fresh:
             msg = "; ".join(h["detail"] for h in fresh[:4])
-            self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({label}) {fresh[0]['from']} -> "
-                     f"{fresh[0]['to']} via {via}: {msg}\033[0m")
+            on, off = ("\033[1;33m", "\033[0m") if sys.stderr.isatty() else ("", "")
+            self.log(f"{on}airlock: CROSS-CONTAMINATION ({label}) {fresh[0]['from']} -> "
+                     f"{fresh[0]['to']} via {via}: {msg}{off}")
             self.notify(f"{fresh[0]['from']} -> {fresh[0]['to']} via {via}", msg)
         if action == "block":
             h = hits[0]

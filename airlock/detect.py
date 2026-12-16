@@ -93,6 +93,10 @@ def not_private(value: str) -> bool:
     return bool(NOT_PRIVATE.search(value))
 
 
+# who you are in git: Claude Code's git status ("Git user: alexdoe") and git log/show output
+_rule("git-user", "USER", r"^[ \t]*Git user:[ \t]*([^\r\n]+?)[ \t]*$", 1, re.M | re.I)
+_rule("git-author", "PERSON", r"^[ \t]*(?:Author|Commit|Committer|Signed-off-by|Co-authored-by):[ \t]*([^<\r\n]+?)[ \t]*<", 1, re.M | re.I)
+
 _NOT_SECRET_VALUES = re.compile(
     r"^(?:\$\{?[\w.]+\}?|process\.env.*|os\.environ.*|getenv.*|env\..*|true|false|null|none|"
     r"undefined|\[\[[A-Z]+_\d+\]\]|<[^>]*>|\*+|x+|\.+|your[_\-].*|changeme|example.*|"
@@ -147,7 +151,7 @@ def rule_spans(text: str) -> list[Span]:
                 parts = value.split(".")
                 if value in _SKIP_IPS or any(int(p) > 255 for p in parts):
                     continue
-            elif name in ("home-user", "home-user-win"):
+            elif name in ("home-user", "home-user-win", "git-user", "git-author"):
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
                     continue
             elif name == "person-name":
@@ -198,6 +202,107 @@ def custom_spans(text: str, rules: list[tuple]) -> list[Span]:
     return out
 
 
+# ---------------------------------------------------------------- tables
+# A small local model reliably misses names in bare CSV rows, so tables get a rule:
+# every cell under a header that names people, companies or addresses is masked.
+_COLUMN_TYPES = {
+    "PERSON": {"name", "full_name", "fullname", "first_name", "firstname", "last_name", "lastname",
+               "surname", "given_name", "family_name", "display_name", "contact", "contact_name",
+               "owner", "assignee", "attendee", "attendees", "employee", "person", "people", "patient",
+               "manager", "speaker", "rep", "sales_rep", "account_owner", "customer_name", "client_name",
+               "user_name", "member", "recipient", "sender", "signer", "guest", "student", "candidate"},
+    "ORG": {"company", "company_name", "organization", "organisation", "org", "org_name", "client",
+            "customer", "account", "account_name", "employer", "vendor", "supplier", "partner", "firm"},
+    "ADDRESS": {"address", "street", "street_address", "address1", "address_1", "address_line_1",
+                "home_address", "mailing_address", "billing_address", "shipping_address"},
+}
+_COLUMN_TYPE = {h: t for t, hs in _COLUMN_TYPES.items() for h in hs}
+# Claude Code's Read tool numbers lines: "12\t..." or "    12→..."
+_LINE_NO = re.compile(r"^[ \t]*\d+(?:\t|→)")
+_MD_RULE = re.compile(r"^\|?[\s:|-]+\|?$")
+
+
+def _cells(line: str, delim: str) -> list[tuple[int, int]] | None:
+    """Cell spans of one delimited line (quotes respected, no escaped quotes)."""
+    if delim == "|":
+        body = line.strip()
+        if not (body.startswith("|") and body.count("|") >= 2):
+            return None
+        lead = line.index("|") + 1
+        end = line.rindex("|")
+        line_part = line[lead:end] if end > lead else line[lead:]
+        out, pos = [], lead
+        for part in line_part.split("|"):
+            a, b = pos, pos + len(part)
+            out.append((a, b))
+            pos = b + 1
+        return out
+    out, start, quoted = [], 0, False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            quoted = not quoted
+        elif ch == delim and not quoted:
+            out.append((start, i))
+            start = i + 1
+    out.append((start, len(line)))
+    return None if quoted else out
+
+
+def _norm_header(h: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", h.strip().strip('"').lower()).strip("_")
+
+
+def table_spans(text: str) -> list[Span]:
+    out: list[Span] = []
+    lines, pos = [], 0
+    for raw in text.splitlines(keepends=True):
+        content = raw.rstrip("\r\n")
+        m = _LINE_NO.match(content)
+        off = m.end() if m else 0
+        lines.append((pos + off, content[off:]))
+        pos += len(raw)
+    i = 0
+    while i < len(lines):
+        base, line = lines[i]
+        found = False
+        for delim in ("|", "\t", ",", ";"):
+            head = _cells(line, delim)
+            if not head or len(head) < 2:
+                continue
+            names = [_norm_header(line[a:b]) for a, b in head]
+            cols = {c: _COLUMN_TYPE[n] for c, n in enumerate(names) if n in _COLUMN_TYPE}
+            # a header row: names are words, and at least one names private data
+            if not cols or not all(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", n) for n in names if n):
+                continue
+            j, rows = i + 1, 0
+            while j < len(lines):
+                rbase, row = lines[j]
+                if delim == "|" and _MD_RULE.match(row.strip()) and "-" in row:
+                    j += 1
+                    continue
+                cells = _cells(row, delim)
+                if not cells or len(cells) != len(head):
+                    break
+                for c, typ in cols.items():
+                    a, b = cells[c]
+                    val = row[a:b]
+                    stripped = val.strip().strip('"').strip()
+                    if len(stripped) < 2 or _PLACEHOLDER.fullmatch(stripped) or not re.search(r"[A-Za-z]", stripped):
+                        continue
+                    if stripped.lower() in _STOP or stripped.lower() in {"n/a", "na", "none", "unknown", "tbd", "-"}:
+                        continue
+                    k = row.index(stripped, a)
+                    out.append(Span(rbase + k, rbase + k + len(stripped), typ, stripped, "table"))
+                rows += 1
+                j += 1
+            if rows:
+                i, found = j, True
+                break
+        if not found:
+            i += 1
+    return out
+
+
 def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -> list[Span]:
     """Exact matches of known values. literals: value -> (type, source, owner)."""
     out: list[Span] = []
@@ -212,8 +317,8 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
         i = hay.find(needle)
         while i != -1:
             j = i + len(needle)
-            # whole-word only for denylist terms
-            if source.startswith("deny") and (
+            # whole-word only for denylist terms and user names (user "dan" must not eat "dangerous")
+            if (source.startswith("deny") or typ == "USER") and (
                 (i > 0 and hay[i - 1].isalnum()) or (j < len(hay) and hay[j].isalnum())
             ):
                 i = hay.find(needle, i + 1)
