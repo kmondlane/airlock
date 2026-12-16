@@ -210,6 +210,9 @@ def rule_spans(text: str) -> list[Span]:
             elif name in ("home-user", "home-user-win", "git-user", "git-author"):
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
                     continue
+                # the trailer Claude Code puts on every commit isn't about a person
+                if name == "git-author" and text[end:end + 30].lstrip().startswith("<noreply@anthropic.com>"):
+                    continue
             elif name == "email":
                 if value.lower().startswith(("noreply@", "no-reply@", "git@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
                     continue

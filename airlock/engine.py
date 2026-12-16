@@ -98,27 +98,38 @@ class Blocked(Exception):
 
 
 class Vault:
-    """value <-> placeholder, in memory only."""
+    """value <-> placeholder for one session, in memory only."""
 
     def __init__(self):
         self.by_value: dict[str, str] = {}
         self.by_ph: dict[str, tuple[str, str]] = {}
         self.counters: dict[str, int] = {}
+        # placeholders in the conversation that this vault didn't hand out: True when a file or the
+        # user wrote them, False when they are left from before a fork or a proxy restart
+        self.foreign: dict[str, bool] = {}
         self.lock = threading.Lock()
 
     def placeholder(self, value: str, typ: str) -> str:
         with self.lock:
             ph = self.by_value.get(value)
             if ph is None:
-                self.counters[typ] = self.counters.get(typ, 0) + 1
-                ph = f"[[{typ}_{self.counters[typ]}]]"
+                while ph is None or ph in self.foreign:  # an old number must not get a new value
+                    self.counters[typ] = self.counters.get(typ, 0) + 1
+                    ph = f"[[{typ}_{self.counters[typ]}]]"
                 self.by_value[value] = ph
                 self.by_ph[ph] = (value, typ)
             return ph
 
-    def literals(self) -> dict[str, tuple[str, str, str | None]]:
+    def note_foreign(self, text: str, literal: bool) -> None:
+        if "[[" not in text:
+            return
         with self.lock:
-            return {v: (self.by_ph[ph][1], "vault", None) for v, ph in self.by_value.items()}
+            for m in PLACEHOLDER.finditer(text):
+                if m.group(0) not in self.by_ph:
+                    self.foreign[m.group(0)] = literal or self.foreign.get(m.group(0), False)
+
+    def stands_for_a_value(self, ph: str) -> bool:
+        return ph in self.by_ph or self.foreign.get(ph) is False
 
 
 @dataclass
@@ -133,6 +144,7 @@ class Finding:
 @dataclass
 class Ctx:
     identity: str
+    vault: Vault = field(default_factory=Vault)
     findings: dict[str, Finding] = field(default_factory=dict)
     texts_for_shingles: list[str] = field(default_factory=list)
     images_dropped: int = 0
@@ -149,7 +161,11 @@ class Engine:
                  log=lambda m: print(m, file=sys.stderr, flush=True)):
         self.cfg = cfg
         self.home = home
-        self.vault = Vault()
+        self.vaults: dict[tuple[str, str], Vault] = {}
+        # every value masked so far and its type: what one session found is masked in all of them
+        self.known: dict[str, str] = {}
+        self._session_identity: dict[str, str] = {}
+        self._sessions = threading.Lock()
         self.ledger = Ledger(home)
         self.lm = local_model
         self.log = log
@@ -164,10 +180,15 @@ class Engine:
                 self.static[acct] = ("EMAIL", f"account:{ident.name}", ident.name)
         for value, var in detect.load_env_secrets(env_paths).items():
             self.static.setdefault(value, (detect.env_value_type(value, var), "env", None))
+        # in every identity by nature: your name on your commits, and license texts
+        self.yours = {self.ledger.fp(v) for v in osutil.git_author()}
+        self.public: set[str] = set()
+        for f in (Path(__file__).parent / "common").glob("*.txt"):
+            self.public |= self.ledger.shingles(f.read_text(encoding="utf-8"))
 
     # ------------------------------------------------------------- text level
     def spans(self, text: str, use_llm: bool) -> list[detect.Span]:
-        sp = detect.literal_spans(text, self.vault.literals())
+        sp = detect.literal_spans(text, {v: (t, "vault", None) for v, t in self.known.copy().items()})
         sp += detect.literal_spans(text, self.static)
         sp += detect.rule_spans(text)
         sp += detect.table_spans(text)
@@ -188,7 +209,7 @@ class Engine:
     def _user_echoes(text: str, sp: list[detect.Span]) -> list[detect.Span]:
         """A user name found in a home path, repeated elsewhere in the same text.
 
-        The vault only catches it from the next text on, so Claude Code's project
+        Known values only catch it from the next text on, so Claude Code's project
         slug (C--Users-alex-code-app) in the same system prompt would slip through.
         """
         out: list[detect.Span] = []
@@ -199,15 +220,15 @@ class Engine:
                 out.append(detect.Span(m.start(), m.end(), "USER", m.group(0), "home-user-echo"))
         return out
 
-    def redact(self, text: str, ctx: Ctx | None, use_llm: bool = False, shingle: bool = False) -> str:
+    def redact(self, text: str, ctx: Ctx, use_llm: bool = False, shingle: bool = False) -> str:
         if not text:
             return text
         # values seen only inside harness blocks (<system-reminder> with the account
         # email, and so on) are boilerplate, like the system prompt: not shared context
-        harness = [] if ctx is None or ctx.in_system else [m.span() for m in _HARNESS.finditer(text)]
-        if shingle and ctx is not None:
+        harness = [] if ctx.in_system else [m.span() for m in _HARNESS.finditer(text)]
+        if shingle:
             ctx.texts_for_shingles.append(text)
-        if use_llm and self.lm is not None and ctx is not None:
+        if use_llm and self.lm is not None:
             ctx.llm_used = True
         spans = self.spans(text, use_llm)
         if not spans:
@@ -215,29 +236,28 @@ class Engine:
         out, pos = [], 0
         for s in spans:
             out.append(text[pos:s.start])
-            # vault hits keep their original type and ownership
-            typ = self.vault.by_ph[self.vault.by_value[s.value]][1] if s.source == "vault" else s.type
-            out.append(self.vault.placeholder(s.value, typ))
+            # a value found before keeps its first type
+            typ = self.known.setdefault(s.value, s.type)
+            out.append(ctx.vault.placeholder(s.value, typ))
             pos = s.end
-            if ctx is not None:
-                owner = s.owner or (self.static.get(s.value, (None, None, None))[2])
-                key = s.value.lower()
-                if key not in ctx.findings or (owner and not ctx.findings[key].owner):
-                    prev_cross = ctx.findings[key].cross if key in ctx.findings else False
-                    ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
-                if not ctx.in_system and not any(a <= s.start and s.end <= b for a, b in harness):
-                    ctx.findings[key].cross = True
+            owner = s.owner or (self.static.get(s.value, (None, None, None))[2])
+            key = s.value.lower()
+            if key not in ctx.findings or (owner and not ctx.findings[key].owner):
+                prev_cross = ctx.findings[key].cross if key in ctx.findings else False
+                ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
+            if not ctx.in_system and not any(a <= s.start and s.end <= b for a, b in harness):
+                ctx.findings[key].cross = True
         out.append(text[pos:])
         return "".join(out)
 
-    def rehydrate(self, text: str, allow_secrets: bool = True, allow_any: bool = True,
+    def rehydrate(self, text: str, vault: Vault, allow_secrets: bool = True, allow_any: bool = True,
                   json_escape: bool = False, before: str | None = None) -> str:
         """`before`: for text shown to the user, what came before it. Keeps secrets out of links."""
         if "[[" not in text:
             return text
 
         def sub(m: re.Match) -> str:
-            hit = self.vault.by_ph.get(m.group(0))
+            hit = vault.by_ph.get(m.group(0))
             if not hit or not allow_any:
                 return m.group(0)
             value, typ = hit
@@ -258,7 +278,18 @@ class Engine:
         return obj
 
     # ------------------------------------------------------------- identity
-    def identity_for(self, headers, body: dict) -> str:
+    @staticmethod
+    def session_of(headers, body: dict) -> str:
+        """Claude Code's session id. Subagents and resumed chats have the same one, a fork has its own."""
+        sid = headers.get("x-claude-code-session-id")
+        if not sid:
+            try:
+                sid = json.loads(body["metadata"]["user_id"])["session_id"]
+            except (KeyError, TypeError, ValueError):
+                sid = ""
+        return sid if isinstance(sid, str) else ""
+
+    def identity_for(self, headers, body: dict, session: str = "") -> str:
         h = headers.get("x-airlock-identity")
         if h is not None:
             try:
@@ -276,8 +307,12 @@ class Engine:
             first_user += " " + (c if isinstance(c, str) else " ".join(
                 b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"))
         m = _CWD.search(sys_text) or _CWD.search(first_user)
-        by_path = self.cfg.identity_for_path(m.group(1) if m else None)
-        return by_path or self.cfg.default_identity
+        if m is None and session in self._session_identity:
+            return self._session_identity[session]  # titles and summaries don't name the folder
+        name = self.cfg.identity_for_path(m.group(1) if m else None) or self.cfg.default_identity
+        if m is not None and session:
+            self._session_identity[session] = name
+        return name
 
     # ------------------------------------------------------------- requests
     def _block_in(self, b: dict, ctx: Ctx, role: str):
@@ -300,7 +335,14 @@ class Engine:
         return b
 
     def filter_request(self, body: dict, headers) -> Ctx:
-        ctx = Ctx(identity=self.identity_for(headers, body))
+        session = self.session_of(headers, body)
+        identity = self.identity_for(headers, body, session)
+        with self._sessions:
+            vault = self.vaults.setdefault((identity, session), Vault())
+        ctx = Ctx(identity=identity, vault=vault)
+        for msg in body.get("messages", []):  # before any number is given out
+            self._walk(msg.get("content"), lambda s: vault.note_foreign(s, msg.get("role") != "assistant"))
+        self._walk(body.get("system"), lambda s: vault.note_foreign(s, True))
         system = body.get("system")
         ctx.in_system = True
         if isinstance(system, str):
@@ -345,17 +387,18 @@ class Engine:
         for f in ctx.findings.values():
             if f.type in _NO_CROSS or not f.cross:
                 continue
-            fp = self.ledger.fp(f.value)
+            fp, fix = self.ledger.fp(f.value), None
             if f.owner:  # configured owner (denylist / account) is authoritative
                 others = [f.owner] if f.owner != me else []
             else:
-                others = self.ledger.entity_owners(fp, me)
+                fix = fp[:10]
+                others = [] if fp in self.yours or self.ledger.is_allowed(fp) else self.ledger.entity_owners(fp, me)
             # ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)
             preview = (f.value[:2] + "..." + f.value[-1:] if len(f.value) > 4 else "...").encode(
                 "ascii", "replace").decode()
             for other in others:
-                hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp,
-                             "detail": f"{f.type} '{preview}' belongs to {other}"})
+                hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp, "id": fix,
+                             "detail": f"{f.type} '{preview}' belongs to {other}" + (f" (id {fix})" if fix else "")})
             ctx.pending_entities.append((fp, f.type))
         hs = set()
         for t in ctx.texts_for_shingles:
@@ -364,12 +407,13 @@ class Engine:
         for t in ctx.common_texts:
             common |= self.ledger.shingles(t)
         self.ledger.record_shingles(common, "_common", "system-prompt")
-        hs -= common
+        hs -= common | self.public
         ctx.pending_shingles = hs
         for other, n in self.ledger.shingle_overlap(hs, me).items():
             if n >= self.cfg.shingle_threshold:
+                fix = self.ledger.flag_passage(hs, other)
                 hits.append({"kind": "context", "from": other, "to": me, "type": "PASSAGE", "fp": f"shingles:{other}",
-                             "detail": f"{n} overlapping 8-word passages from {other}"})
+                             "id": fix, "detail": f"{n} overlapping 8-word passages from {other} (id {fix})"})
         if record:
             self.commit(ctx, via)
         return hits
@@ -402,9 +446,14 @@ class Engine:
             self.notify(f"{fresh[0]['from']} -> {fresh[0]['to']} via {via}", msg)
         if action == "block":
             h = hits[0]
+            more = f", and {len(hits) - 1} more" if len(hits) > 1 else ""
+            owned = sorted({x["from"] for x in hits if not x["id"]})
+            if owned:  # the config says whose it is; an exception would contradict that
+                fix = f"or take it out of the denylist or accounts of {', '.join(owned)} if it isn't private to it"
+            else:
+                fix = f"or, if it belongs in both: airlock allow {' '.join(dict.fromkeys(x['id'] for x in hits))}"
             return (f"airlock blocked this request: it carries {h['from']} context into your {h['to']} "
-                    f"session ({h['detail']}). Nothing was sent. Start a fresh session, or set "
-                    f"on_cross_identity to warn.")
+                    f"session ({h['detail']}{more}). Nothing was sent. Start a fresh session, {fix}")
         return None
 
     def notify(self, title: str, body: str) -> None:
@@ -417,8 +466,8 @@ class Engine:
             counts[f.type] = counts.get(f.type, 0) + 1
         append_audit(self.home, {
             "ts": time.time(), "path": path, "identity": ctx.identity, "redacted": counts,
-            "placeholders": sorted({self.vault.by_value[f.value] for f in ctx.findings.values()
-                                    if f.value in self.vault.by_value}),
+            "placeholders": sorted({ctx.vault.by_value[f.value] for f in ctx.findings.values()
+                                    if f.value in ctx.vault.by_value}),
             "images_dropped": ctx.images_dropped, "local_model": ctx.llm_used, "blocked": blocked,
         })
 
@@ -426,7 +475,7 @@ class Engine:
     def tool_rehydrate_policy(self, tool_name: str | None) -> bool:
         return bool(tool_name) and tool_name in self.cfg.rehydrate_tools
 
-    def tool_input(self, name: str | None, inp):
+    def tool_input(self, name: str | None, inp, vault: Vault):
         """Put values back into one whole tool call, or replace it with a refusal.
 
         Secrets are never put back, so a file write that still holds a placeholder
@@ -435,12 +484,12 @@ class Engine:
         without touching the file, and the model reads the reason.
         """
         ok = self.tool_rehydrate_policy(name)
-        out = self._walk(inp, lambda s: self.rehydrate(s, allow_secrets=False, allow_any=ok))
+        out = self._walk(inp, lambda s: self.rehydrate(s, vault, allow_secrets=False, allow_any=ok))
         if name not in FILE_WRITE_TOOLS:
             return out
         left: set[str] = set()
         self._walk(out, lambda s: left.update(p for p in (m.group(0) for m in PLACEHOLDER.finditer(s))
-                                              if p in self.vault.by_ph))
+                                              if vault.stands_for_a_value(p)))
         if not left:
             return out
         names = ", ".join(sorted(left))
@@ -451,15 +500,15 @@ class Engine:
             "instead of the real value. Use Edit on other lines and leave any line with that placeholder as it "
             "is, or ask the user to change that line.")}
 
-    def rehydrate_message(self, msg: dict) -> dict:
+    def rehydrate_message(self, msg: dict, vault: Vault) -> dict:
         seen = ""  # a link can be split over two text blocks
         for b in msg.get("content", []) or []:
             if b.get("type") == "text":
                 text = b.get("text", "")
-                b["text"] = self.rehydrate(text, before=seen)
+                b["text"] = self.rehydrate(text, vault, before=seen)
                 seen += text
             elif b.get("type") == "tool_use":
-                b["input"] = self.tool_input(b.get("name"), b.get("input", {}))
+                b["input"] = self.tool_input(b.get("name"), b.get("input", {}), vault)
         return msg
 
 
@@ -471,8 +520,9 @@ class SSERewriter:
     File writes are held back whole: whether one is safe is only known at its end.
     """
 
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, vault: Vault):
         self.e = engine
+        self.vault = vault
         self.blocks: dict[int, dict] = {}
         self.pending: list[str] = []
         self.seen = ""  # all text so far, with placeholders: tells whether a secret would land in a link
@@ -488,10 +538,10 @@ class SSERewriter:
 
     def _emit(self, st: dict, text: str) -> str:
         if st["kind"] == "text":
-            out = self.e.rehydrate(text, before=self.seen)
+            out = self.e.rehydrate(text, self.vault, before=self.seen)
             self.seen += text
             return out
-        return self.e.rehydrate(text, allow_secrets=False, allow_any=st["ok"], json_escape=True)
+        return self.e.rehydrate(text, self.vault, allow_secrets=False, allow_any=st["ok"], json_escape=True)
 
     @staticmethod
     def _event(name: str, data: dict) -> bytes:
@@ -554,7 +604,7 @@ class SSERewriter:
             out = b""
             if st and st["buf"] and st["hold"]:
                 try:
-                    whole = json.dumps(self.e.tool_input(st["name"], json.loads(st["buf"])))
+                    whole = json.dumps(self.e.tool_input(st["name"], json.loads(st["buf"]), self.vault))
                 except json.JSONDecodeError:
                     whole = st["buf"]  # cut off mid-call: not a call Claude Code can run
                 out = self._delta_event(data["index"], st, whole)

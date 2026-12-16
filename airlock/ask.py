@@ -70,4 +70,4 @@ def run(engine: Engine, question: str, files: list[str], upstream: str, model: s
     answer = _cloud(outbound, upstream, model)
     final = _local_chat(engine, _APPLY,
                         f"QUESTION:\n{question}\n\nPRIVATE CONTEXT:\n{context}\n\nEXPERT ANSWER:\n{answer}")
-    print(engine.rehydrate(final, before=""))
+    print(engine.rehydrate(final, ctx.vault, before=""))
