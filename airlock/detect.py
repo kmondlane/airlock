@@ -77,6 +77,12 @@ _NOT_SECRET_VALUES = re.compile(
     r"^(?:\$\{?[\w.]+\}?|process\.env.*|os\.environ.*|getenv.*|env\..*|true|false|null|none|"
     r"undefined|\[\[[A-Z]+_\d+\]\]|<[^>]*>|\*+|x+|\.+|your[_\-].*|changeme|example.*|"
     r"[a-z_]+\(.*|self\..*|this\..*|req\..*|args\..*|config\..*|settings\..*)$", re.I)
+# code that reads a value from somewhere else, not a value: response.data.token, hashlib.sha256(raw
+_WORDY = r"[A-Za-z_$]+\d{0,3}"
+_CODE_REF = re.compile(
+    rf"^(?:{_WORDY}(?:(?:\?\.|!?\.|::|->){_WORDY})+(?:[(\[!?<].*)?|"
+    r"[A-Za-z_$][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+\(.*)$")
+_ENV_STYLE = re.compile(r"(?:^|[^\w.\-])[A-Z][A-Z0-9_]*=$")
 _SKIP_USERS = {"public", "default", "default user", "all users", "shared", "runner", "user", "username", "me", "you", "name", "<user>", "$user"}
 _SKIP_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255", "255.255.255.0"}
 
@@ -101,6 +107,17 @@ def _entropy(s: str) -> float:
     return -sum(n / len(s) * math.log2(n / len(s)) for n in counts.values())
 
 
+def _is_code_ref(text: str, m: re.Match) -> bool:
+    """`token = response.data.token` names a secret but doesn't hold one.
+
+    Quoted values and shell style NAME=value lines are always taken as real values.
+    """
+    start = m.start(1)
+    if text[start - 1] in "\"'`" or _ENV_STYLE.search(text[m.start():start]):
+        return False
+    return bool(_CODE_REF.match(m.group(1)))
+
+
 _PLACEHOLDER = re.compile(r"\[\[[A-Z]+_\d+\]\]")
 
 
@@ -117,7 +134,7 @@ def rule_spans(text: str) -> list[Span]:
             if any(start < he and hs < end for hs, he in held):
                 continue
             if name == "assigned-secret":
-                if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5:
+                if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5 or _is_code_ref(text, m):
                     continue
             elif name == "card":
                 digits = re.sub(r"\D", "", value)
@@ -263,8 +280,34 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
     return out
 
 
+_SECRET_NAME = re.compile(r"pass|pwd|secret|token|key|auth|cred|private|salt|seed|dsn|webhook|sign|cert|conn|"
+                          r"session|cookie|hash|jwt|otp|bearer|mnemonic|license", re.I)
+_WORD = r"(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)"
+# plain words ("postgres", "us-east-1", "info_level") and addresses on this machine without credentials
+_ORDINARY = re.compile(rf"^(?:{_WORD}(?:[-_. ]{_WORD})?(?:[-_.]?\d{{1,2}})?|"
+                       r"(?:https?://)?(?:localhost|127\.0\.0\.1)(?::\d+)?(?:/[a-z/]*)?)$")
+# default passwords of local services: in every tutorial, and also ordinary words in code
+_PUBLIC_DEFAULTS = {"postgres", "password", "mariadb", "mongodb", "rabbitmq", "minioadmin"}
+
+
+def env_value_type(value: str, name: str) -> str:
+    """SECRET, or ENV for an ordinary setting (DB_USER=postgres).
+
+    Both are masked on the way out. ENV values may be put back into file tools:
+    otherwise `import postgres` would reach the disk as a placeholder.
+    """
+    if value in _PUBLIC_DEFAULTS:
+        return "ENV"
+    if _SECRET_NAME.search(name) or len(value) > 24 and "://" not in value or not _ORDINARY.match(value):
+        return "SECRET"
+    return "ENV"
+
+
 def load_env_secrets(paths: list[Path]) -> dict[str, str]:
-    """Read values from .env style files. Returns value -> variable name."""
+    """Read values from .env style files. Returns value -> variable name.
+
+    A value used under several names keeps the one that marks it as a secret.
+    """
     found: dict[str, str] = {}
     for root in paths:
         root = Path(root).expanduser()
@@ -285,7 +328,8 @@ def load_env_secrets(paths: list[Path]) -> dict[str, str]:
                 v = v.strip().strip("\"'")
                 if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
                         and v.lower() not in {"localhost", "development", "production", "staging"}:
-                    found[v] = k
+                    if v not in found or env_value_type(v, k) == "SECRET":
+                        found[v] = k
     return found
 
 

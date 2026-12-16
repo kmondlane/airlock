@@ -41,6 +41,8 @@ cross-site writes.
 
 ## Notes
 
+- If `config.json` has something the dashboard can't read, it says what, hides the form and refuses to
+  save until you fix the file. `npm test` checks this.
 - Config changes apply when the proxy restarts. The dashboard can restart a proxy it started; a
   proxy you started in a terminal has to be restarted there.
 - Stop only stops a proxy the dashboard started (tracked in `ui-proxy.json`, log in `ui-proxy.log`).

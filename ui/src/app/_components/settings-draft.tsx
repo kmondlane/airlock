@@ -11,7 +11,11 @@ export type Settings = RouterOutputs["airlock"]["settings"]["settings"];
 
 export function useSettingsDraft() {
   const utils = api.useUtils();
-  const q = api.airlock.settings.useQuery(undefined, { refetchOnWindowFocus: false });
+  const q = api.airlock.settings.useQuery(undefined, {
+    refetchOnWindowFocus: false,
+    // an unreadable file gets fixed outside the dashboard: pick that up
+    refetchInterval: (query) => (query.state.data?.error ? 3000 : false),
+  });
   const [draft, setDraft] = useState<Settings | null>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const save = api.airlock.saveSettings.useMutation({
@@ -23,7 +27,8 @@ export function useSettingsDraft() {
     },
   });
   useEffect(() => {
-    if (q.data && !draft) setDraft(structuredClone(q.data.settings));
+    // with an error, q.data.settings are only defaults: never offer them for editing
+    if (q.data && !q.data.error && !draft) setDraft(structuredClone(q.data.settings));
   }, [q.data, draft]);
   const dirty = Boolean(q.data && draft && JSON.stringify(q.data.settings) !== JSON.stringify(draft));
   useEffect(() => {

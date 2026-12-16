@@ -8,6 +8,7 @@
     "dev": "next dev --turbo -H 127.0.0.1 -p 8790",
     "preview": "next build && next start",
     "start": "next start -H 127.0.0.1 -p 8790",
+    "test": "node --conditions=react-server --test tests/config.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

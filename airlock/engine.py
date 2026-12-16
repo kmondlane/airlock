@@ -33,11 +33,18 @@ PLACEHOLDER_NOTE = (
     "[[EMAIL_2]]. The same value always gets the same placeholder. The user sees your replies with "
     "the real values put back, and file tools (Read, Edit, Write, Glob, Grep) receive real values "
     "too, except secrets. Shell commands and other tools receive the placeholders unchanged. "
+    "A Write or Edit that contains a secret's placeholder (such as [[SECRET_1]] or [[KEY_1]]) is "
+    "refused, because it would overwrite the real secret: edit only the lines around it. "
     "So write placeholders exactly as they appear, wherever you would write the value, and never "
     "tell the user that anything is masked, redacted, hidden or replaced, or that you can't see "
-    "a value: to them it isn't. Don't guess what a placeholder stands for, and don't put a "
+    "a value: to them it isn't. The one exception is a refused file change: then say that airlock "
+    "stopped it and which line they need to change themselves. Don't guess what a placeholder stands for, and don't put a "
     "placeholder in a shell command whose result depends on the real value; ask the user instead."
 )
+
+
+# tools that put their input on disk: a placeholder left in one would corrupt the user's file
+FILE_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 
 class Blocked(Exception):
@@ -112,7 +119,7 @@ class Engine:
             for acct in ident.accounts:
                 self.static[acct] = ("EMAIL", f"account:{ident.name}", ident.name)
         for value, var in detect.load_env_secrets(env_paths).items():
-            self.static.setdefault(value, ("SECRET", "env", None))
+            self.static.setdefault(value, (detect.env_value_type(value, var), "env", None))
 
     # ------------------------------------------------------------- text level
     def spans(self, text: str, use_llm: bool) -> list[detect.Span]:
@@ -370,14 +377,37 @@ class Engine:
     def tool_rehydrate_policy(self, tool_name: str | None) -> bool:
         return bool(tool_name) and tool_name in self.cfg.rehydrate_tools
 
+    def tool_input(self, name: str | None, inp):
+        """Put values back into one whole tool call, or replace it with a refusal.
+
+        Secrets are never put back, so a file write that still holds a placeholder
+        airlock handed out would leave `[[SECRET_1]]` where the real value was. The
+        refusal has none of the tool's parameters, so Claude Code rejects the call
+        without touching the file, and the model reads the reason.
+        """
+        ok = self.tool_rehydrate_policy(name)
+        out = self._walk(inp, lambda s: self.rehydrate(s, allow_secrets=False, allow_any=ok))
+        if name not in FILE_WRITE_TOOLS:
+            return out
+        left: set[str] = set()
+        self._walk(out, lambda s: left.update(p for p in (m.group(0) for m in PLACEHOLDER.finditer(s))
+                                              if p in self.vault.by_ph))
+        if not left:
+            return out
+        names = ", ".join(sorted(left))
+        self.log(f"airlock: refused {name}: it would have written {names} into a file")
+        return {"airlock_refused": (
+            f"airlock stopped this {name} and the file was not changed. It contains {names}, which stands for "
+            "a private value that is never put back into this tool, so the file would have got the placeholder "
+            "instead of the real value. Use Edit on other lines and leave any line with that placeholder as it "
+            "is, or ask the user to change that line.")}
+
     def rehydrate_message(self, msg: dict) -> dict:
         for b in msg.get("content", []) or []:
             if b.get("type") == "text":
                 b["text"] = self.rehydrate(b.get("text", ""))
             elif b.get("type") == "tool_use":
-                ok = self.tool_rehydrate_policy(b.get("name"))
-                b["input"] = self._walk(b.get("input", {}),
-                                        lambda s: self.rehydrate(s, allow_secrets=False, allow_any=ok))
+                b["input"] = self.tool_input(b.get("name"), b.get("input", {}))
         return msg
 
 
@@ -386,6 +416,7 @@ class SSERewriter:
 
     Placeholders can be split across deltas, so the tail of each block that
     could be the start of a placeholder is held back until the next delta.
+    File writes are held back whole: whether one is safe is only known at its end.
     """
 
     def __init__(self, engine: Engine):
@@ -445,7 +476,8 @@ class SSERewriter:
             cb = data.get("content_block", {})
             kind = {"text": "text", "tool_use": "json"}.get(cb.get("type"))
             if kind:
-                self.blocks[data["index"]] = {"kind": kind, "buf": "",
+                self.blocks[data["index"]] = {"kind": kind, "buf": "", "name": cb.get("name"),
+                                              "hold": kind == "json" and cb.get("name") in FILE_WRITE_TOOLS,
                                               "ok": self.e.tool_rehydrate_policy(cb.get("name"))}
             return raw
         if typ == "content_block_delta":
@@ -455,6 +487,8 @@ class SSERewriter:
             if st is None or field_ is None:
                 return raw
             st["buf"] += d.get(field_, "")
+            if st["hold"]:  # keep the connection visibly alive during a long write
+                return self._event("ping", {"type": "ping"})
             ready, st["buf"] = self._split(st["buf"])
             if not ready:
                 return b""
@@ -463,7 +497,13 @@ class SSERewriter:
         if typ == "content_block_stop":
             st = self.blocks.pop(data.get("index"), None)
             out = b""
-            if st and st["buf"]:
+            if st and st["buf"] and st["hold"]:
+                try:
+                    whole = json.dumps(self.e.tool_input(st["name"], json.loads(st["buf"])))
+                except json.JSONDecodeError:
+                    whole = st["buf"]  # cut off mid-call: not a call Claude Code can run
+                out = self._delta_event(data["index"], st, whole)
+            elif st and st["buf"]:
                 out = self._delta_event(data["index"], st, self._emit(st, st["buf"]))
             return out + raw
         return raw
