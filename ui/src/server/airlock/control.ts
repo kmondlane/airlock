@@ -126,7 +126,8 @@ export async function startProxy(port: number, upstream: string) {
   child.unref();
   if (!child.pid) throw new Error(`Could not start ${py.cmd}. Is Python 3.10+ installed?`);
   writeFileSync(PROXY_STATE_PATH, JSON.stringify(state));
-  for (let i = 0; i < 40; i++) {
+  // it first looks for .env files, which takes a while in big folders
+  for (let i = 0; i < 160; i++) {
     if (await runningPid(state)) return proxyStatus(port);
     if (child.exitCode !== null || child.signalCode !== null) break;
     await sleep(250);

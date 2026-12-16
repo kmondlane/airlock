@@ -58,6 +58,17 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
     up = urlparse(upstream)
     base_path = up.path.rstrip("/")
 
+    recent: dict[str, float] = {}
+
+    def audit_stranger(headers, path: str, why: str) -> None:
+        """Anyone can cause these, so the same reason counts once a minute, and at most 20 reasons."""
+        now = time.time()
+        for k in [k for k, t in list(recent.items()) if now - t > 60]:
+            recent.pop(k, None)
+        if why not in recent and len(recent) < 20:
+            recent[why] = now
+            engine.audit_refusal(headers, None, path, why)
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "airlock"
@@ -107,6 +118,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
             if why is None:
                 return True
             engine.log(f"airlock: refused {self.command}: {why}")
+            audit_stranger(self.headers, self.path.split("?", 1)[0], why)
             left = int(self.headers.get("Content-Length") or 0)
             while left > 0:  # take the body, or the caller sees a broken connection instead of the reason
                 got = len(self.rfile.read(min(left, 65536)))
@@ -161,28 +173,32 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
             path = self.path.split("?", 1)[0]
             if path not in FILTERED:
                 engine.log(f"airlock: refused POST {path} (unknown path, failing closed)")
-                engine.audit(Ctx(identity=engine.identity_for(self.headers, {})), path, "unknown path")
-                return self._error(403, f"airlock: refused {path}; only the Messages API is allowed through")
+                why = f"airlock: refused {path}; only the Messages API is allowed through"
+                engine.audit_refusal(self.headers, None, path, why)
+                return self._error(403, why)
             if engine.monitor:
                 return self._monitor(raw, path)
+            body = None
             try:
                 body = json.loads(raw or b"{}")
                 ctx = engine.filter_request(body, self.headers)
-                blocked = None
-                if path == "/v1/messages":
-                    blocked = engine.raise_flags(engine.check_cross(ctx), via="claude-code")
-                    if not blocked:
-                        engine.commit(ctx, "claude-code")
+                # counting tokens sends the same text, so it gets the same check
+                blocked = engine.raise_flags(engine.check_cross(ctx), via="claude-code")
+                if not blocked and path == "/v1/messages":
+                    engine.commit(ctx, "claude-code")
             except Blocked as b:
                 engine.log(f"airlock: BLOCKED {b.reason}")
-                # refusals are logged too, so the report and dashboard count them
-                engine.audit(b.ctx or Ctx(identity=engine.identity_for(self.headers, {})), path, b.reason)
+                # refusals are logged too, with what was found before, so the report and dashboard count them
+                if b.ctx is not None:
+                    engine.audit(b.ctx, path, b.reason)
+                else:
+                    engine.audit_refusal(self.headers, body, path, f"airlock: {b.reason}")
                 return self._error(400, f"airlock: {b.reason}")
             except Exception as e:  # any filter bug fails closed
                 traceback.print_exc()
-                engine.audit(Ctx(identity=engine.identity_for(self.headers, {})), path,
-                             f"filter error ({type(e).__name__})")
-                return self._error(400, f"airlock: filter error ({type(e).__name__}); nothing was sent")
+                why = f"airlock: filter error ({type(e).__name__}); nothing was sent"
+                engine.audit_refusal(self.headers, body, path, why)
+                return self._error(400, why)
             engine.audit(ctx, path, blocked)
             if blocked:
                 return self._error(400, blocked)

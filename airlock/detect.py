@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
+import os
 import math
 import re
 import threading
@@ -440,18 +442,62 @@ def env_value_type(value: str, name: str) -> str:
     return "ENV"
 
 
-def load_env_secrets(paths: list[Path]) -> dict[str, str]:
-    """Read values from .env style files. Returns value -> variable name.
+# other people's code and build output: many folders, and their .env files aren't yours
+_SKIP_FOLDERS = {"node_modules", ".git", ".hg", ".svn", "venv", ".venv", "site-packages", "__pycache__", "target",
+                 "dist", "build", "out", "vendor", ".next", ".nuxt", ".turbo", ".cache", ".tox", ".gradle", ".terraform"}
+ENV_MAX_FOLDERS = 20_000
+ENV_MAX_SECONDS = 20.0  # a folder with every project in it took 8 seconds
+
+
+def _is_env_file(name: str) -> bool:
+    return (name.startswith(".env") or name.endswith(".env")) and not name.endswith((".example", ".sample", ".template"))
+
+
+def _env_files(root: Path, warn) -> list[Path]:
+    """Every .env file in a folder and its subfolders, the nearest ones first."""
+    if root.is_file():
+        return [root]
+    home = Path.home()
+    deep = root != home and root not in home.parents  # airlock started in ~ must not read the whole disk
+    out, level, seen, stop = [], [root], 0, time.monotonic() + ENV_MAX_SECONDS
+    while level:
+        below = []
+        for folder in level:
+            seen += 1
+            if seen > ENV_MAX_FOLDERS or time.monotonic() > stop:
+                warn(f"airlock: WARNING {root} is too big to search completely for .env files. "
+                     "Add the ones further down to env_paths.")
+                return out
+            try:
+                entries = sorted(os.scandir(folder), key=lambda e: e.name)
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if deep and e.name.lower() not in _SKIP_FOLDERS and not _is_junction(e):
+                            below.append(Path(e.path))
+                    elif _is_env_file(e.name):
+                        out.append(Path(e.path))
+                except OSError:
+                    continue
+        level = below
+    return out
+
+
+def _is_junction(e: os.DirEntry) -> bool:
+    # Windows junctions (pnpm uses them) can lead in circles; is_dir() above only knows symlinks
+    return bool(getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0))
+
+
+def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
+    """Read values from .env style files, in subfolders too. Returns value -> variable name.
 
     A value used under several names keeps the one that marks it as a secret.
     """
     found: dict[str, str] = {}
     for root in paths:
-        root = Path(root).expanduser()
-        files = [root] if root.is_file() else sorted(root.glob(".env*")) if root.is_dir() else []
-        for f in files:
-            if f.name.endswith((".example", ".sample", ".template")):
-                continue
+        for f in _env_files(Path(root).expanduser(), warn):
             try:
                 lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
             except OSError:
@@ -583,7 +629,8 @@ class LocalModel:
                     cur = ""
                 chunks.append(line[: self.chunk_chars])
                 line = line[self.chunk_chars:]
-            if len(cur) + len(line) > self.chunk_chars:
+            # names in commits were missed every time when the git status around them was in the same chunk
+            if len(cur) + len(line) > self.chunk_chars or (cur and line.startswith("Recent commits:")):
                 chunks.append(cur)
                 cur = ""
             cur += line
