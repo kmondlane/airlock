@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import socket
 import sys
 import time
 from datetime import datetime
@@ -33,6 +32,11 @@ def _engine(args, need_model: bool) -> Engine:
     lmc = cfg.local_model
     if need_model and lmc.get("enabled") and not getattr(args, "no_llm", False):
         lm = detect.LocalModel(lmc["url"], lmc["model"], timeout=lmc.get("timeout", 90))
+    if getattr(args, "identity", None) is not None:
+        try:
+            cfg.check_identity(args.identity)
+        except cfgmod.UnknownIdentity as e:
+            sys.exit(f"airlock: {e}")
     home = cfgmod.HOME
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     return Engine(cfg, home, lm)
@@ -45,19 +49,28 @@ def _read(p: Path) -> str:
 def cmd_serve(args):
     from .proxy import serve
     eng = _engine(args, need_model=True)
-    serve(eng, args.host, args.port, args.upstream, args.dump_dir)
+    serve(eng, args.host, args.port, args.upstream, cfgmod.proxy_token(cfgmod.HOME), args.dump_dir)
 
 
 def cmd_run(args):
-    url = f"http://127.0.0.1:{args.port}"
-    try:
-        socket.create_connection(("127.0.0.1", args.port), timeout=1).close()
-    except OSError:
-        sys.exit(f"airlock: nothing listening on {url}. Start it first: python3 -m airlock serve")
-    env = dict(os.environ, ANTHROPIC_BASE_URL=url)
-    if args.identity:
-        extra = env.get("ANTHROPIC_CUSTOM_HEADERS", "")
-        env["ANTHROPIC_CUSTOM_HEADERS"] = (extra + "\n" if extra else "") + f"x-airlock-identity: {args.identity}"
+    from .proxy import preflight
+    # keep the user's own headers; ours may be there already when run is used inside a session
+    keep, identity = [], args.identity
+    for line in os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "x-airlock-identity" and identity is None:
+            identity = value.strip()
+        elif line.strip() and not name.strip().lower().startswith("x-airlock-"):
+            keep.append(line)
+    token = cfgmod.proxy_token(cfgmod.HOME)
+    problem = preflight(args.port, token, identity)
+    if problem:
+        sys.exit(problem)
+    keep.append(f"x-airlock-token: {token}")
+    if identity is not None:
+        keep.append(f"x-airlock-identity: {identity}")
+    env = dict(os.environ, ANTHROPIC_BASE_URL=f"http://127.0.0.1:{args.port}",
+               ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
     sys.exit(osutil.launch(cmd, env))
 

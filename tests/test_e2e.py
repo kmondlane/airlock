@@ -67,6 +67,7 @@ def start(*args, wait_port=None):
 def post(port, body, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     h = {"Content-Type": "application/json", "x-api-key": "test", "anthropic-version": "2023-06-01"}
+    h["x-airlock-token"] = (TMP / "home/token").read_text()
     h.update(headers or {})
     c.request("POST", "/v1/messages?beta=true", body=json.dumps(body), headers=h)
     r = c.getresponse()

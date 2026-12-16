@@ -1,11 +1,14 @@
-"""Local HTTP proxy for the Anthropic API. Point Claude Code at it with
-ANTHROPIC_BASE_URL=http://127.0.0.1:8787 .
+"""Local HTTP proxy for the Anthropic API. `airlock run -- claude` points Claude Code at it.
+
+Answers hold real values put back, so only sessions airlock started may use it: every
+request needs the token from ~/.airlock/token, and nothing a web page sends is accepted.
 
 Fails closed: request bodies on paths it doesn't understand are refused, and a
 filter error refuses the request rather than sending it unfiltered.
 """
 from __future__ import annotations
 
+import hmac
 import http.client
 import json
 import os
@@ -27,11 +30,13 @@ class _Server(ThreadingHTTPServer):
 
 from urllib.parse import urlparse
 
+from .config import UnknownIdentity
 from .engine import Blocked, Engine, SSERewriter
 
 FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
 HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding",
-       "upgrade", "accept-encoding", "te", "trailer", "x-airlock-identity"}
+       "upgrade", "accept-encoding", "te", "trailer", "x-airlock-identity", "x-airlock-token"}
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 def _connect(upstream: str, timeout: float = 600) -> http.client.HTTPConnection:
@@ -48,7 +53,7 @@ def _connect(upstream: str, timeout: float = 600) -> http.client.HTTPConnection:
     return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout)
 
 
-def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
+def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str, host: str = "127.0.0.1"):
     up = urlparse(upstream)
     base_path = up.path.rstrip("/")
 
@@ -64,8 +69,51 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _refusal(self) -> str | None:
+            """Why this caller may not use the proxy, or None. Looks at headers only."""
+            # a page whose own domain was pointed at 127.0.0.1 still sends that domain as Host
+            name = urlparse("//" + self.headers.get("Host", "")).hostname
+            if host in LOOPBACK and name not in LOOPBACK:
+                return "this proxy only answers to 127.0.0.1 and localhost"
+            # browsers add these to a page's requests; Claude Code doesn't
+            if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+                return "web pages can't use this proxy"
+            if self.path == "/_airlock/hello":
+                return None
+            given = self.headers.get("x-airlock-token", "").encode("latin-1", "replace")
+            if not hmac.compare_digest(given, token.encode()):
+                return ("this session has no valid airlock token. Start it with: airlock run -- claude "
+                        "(with the same AIRLOCK_HOME as the proxy)")
+            for identity in self.headers.get_all("x-airlock-identity", []):
+                try:
+                    engine.cfg.check_identity(identity)
+                except UnknownIdentity as e:
+                    return str(e)
+            return None
+
+        def _admit(self) -> bool:
+            try:
+                why = self._refusal()
+            except ValueError:  # a Host that can't be parsed
+                why = "bad Host header"
+            if why is None:
+                return True
+            engine.log(f"airlock: refused {self.command}: {why}")
+            left = int(self.headers.get("Content-Length") or 0)
+            while left > 0:  # take the body, or the caller sees a broken connection instead of the reason
+                got = len(self.rfile.read(min(left, 65536)))
+                if not got:
+                    break
+                left -= got
+            self.close_connection = True
+            self._error(403, f"airlock: {why}. Nothing was sent.", "permission_error")
+            return False
 
         def _chunk(self, data: bytes):
             if data:
@@ -73,12 +121,25 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
                 self.wfile.flush()
 
         def do_GET(self):
+            if not self._admit():
+                return
+            if self.path.startswith("/_airlock/"):  # asked by `airlock run`, never sent on
+                body = b'{"airlock": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self._forward(None)
 
         def do_HEAD(self):
-            self._forward(None)
+            if self._admit():
+                self._forward(None)
 
         def do_POST(self):
+            if not self._admit():
+                return
             n = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(n) if n else b""
             path = self.path.split("?", 1)[0]
@@ -171,10 +232,38 @@ class _Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def serve(engine: Engine, host: str, port: int, upstream: str, dump_dir: str | None = None):
-    if host not in ("127.0.0.1", "localhost", "::1"):
+def preflight(port: int, token: str, identity: str | None) -> str | None:
+    """Ask the proxy whether a session with this identity would be accepted. Returns the problem, if any."""
+    def get(path: str, headers: dict) -> dict:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path, headers=headers)
+            out = json.loads(conn.getresponse().read())
+            return out if isinstance(out, dict) else {}
+        finally:
+            conn.close()
+
+    try:
+        # first without the token: whatever listens on this port may not be airlock
+        if get("/_airlock/hello", {}).get("airlock") is not True:
+            raise ValueError
+        headers = {"x-airlock-token": token}
+        if identity is not None:
+            headers["x-airlock-identity"] = identity
+        out = get("/_airlock/check", headers)
+    except ConnectionRefusedError:
+        return f"airlock: nothing listening on port {port}. Start it first: airlock serve"
+    except (OSError, ValueError, http.client.HTTPException):
+        return (f"airlock: port {port} is in use, but not by this version of airlock. If it is an older "
+                "airlock, restart it: airlock serve")
+    return out.get("error", {}).get("message", "airlock: the proxy refused") if out.get("airlock") is not True else None
+
+
+def serve(engine: Engine, host: str, port: int, upstream: str, token: str, dump_dir: str | None = None):
+    engine.static[token] = ("SECRET", "airlock", None)  # masked if a tool ever prints it
+    if host not in LOOPBACK:
         print(f"airlock: warning, listening on {host}, other machines can reach this proxy", file=sys.stderr)
-    srv = _Server((host, port), make_handler(engine, upstream, dump_dir))
+    srv = _Server((host, port), make_handler(engine, upstream, dump_dir, token, host))
     srv.daemon_threads = True
     lm = engine.lm
     engine.log(f"airlock: listening on http://{host}:{port} -> {upstream}")
