@@ -13,6 +13,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from .detect import open_model
 from .engine import Blocked, Ctx, Engine
 
 _MINIMIZE = """You are a privacy filter on the user's own computer. The user has a QUESTION and some
@@ -30,7 +31,7 @@ def _local_chat(engine: Engine, system: str, user: str) -> str:
     body = json.dumps({"model": lm.model, "temperature": 0,
                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
     req = urllib.request.Request(lm.url, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=lm.timeout) as r:
+    with open_model(req, lm.timeout) as r:
         return json.loads(r.read())["choices"][0]["message"]["content"].strip()
 
 
@@ -69,4 +70,4 @@ def run(engine: Engine, question: str, files: list[str], upstream: str, model: s
     answer = _cloud(outbound, upstream, model)
     final = _local_chat(engine, _APPLY,
                         f"QUESTION:\n{question}\n\nPRIVATE CONTEXT:\n{context}\n\nEXPERT ANSWER:\n{answer}")
-    print(engine.rehydrate(final))
+    print(engine.rehydrate(final, before=""))

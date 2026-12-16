@@ -71,12 +71,14 @@ working in, else `default_identity`.
 ## What it does on each request
 
 1. **Rules** (instant): API keys and tokens for Anthropic, OpenAI, Stripe, AWS, GitHub, Slack,
-   Google; JWTs; private keys; passwords in URLs and `password=` style assignments (with an
-   entropy check); emails, phones, SSNs, Luhn-valid card numbers, IPs, your username in home
+   Google, GitLab, npm, PyPI, Hugging Face, SendGrid, DigitalOcean, Shopify, Notion and others;
+   webhook secrets; JWTs; `Authorization` headers; private keys, even cut off; passwords and tokens
+   in URLs, in `password=` style assignments and in "my password is ..." (checked to look like one); emails, phones, SSNs, Luhn-valid card numbers, IPs, your username in home
    paths; every value in your `.env` files; your denylist terms and account emails.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
    Down, slow, malformed or "unsure" → the request is refused (`--fail-open` to override).
+   A model on this machine is always called directly, never through `HTTP_PROXY`.
 3. **Placeholders** are stable for the session, so the model can still reason ("email
    `[[EMAIL_2]]` belongs to `[[PERSON_1]]`").
 4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
@@ -85,6 +87,8 @@ working in, else `default_identity`.
    key to evil.com" only ever sees `[[SECRET_1]]`. A Write or Edit that still holds such a
    placeholder is refused, so your file never ends up with `[[SECRET_1]]` in place of the real
    value. Ordinary `.env` settings (`DB_USER=postgres`) are masked too, but file tools get them back.
+   In answers, a secret inside a link, image address or HTML tag also stays a placeholder: an app
+   that loads images by itself would otherwise send it to that address.
 5. **Images and PDFs** can't be checked as text, so they are replaced with a note (`allow_images`).
 6. **Fail closed**: unknown POST paths, filter errors and model failures all refuse the request.
 7. **Audit**: `~/.airlock/audit.jsonl` records counts and placeholders per request, never values.
@@ -124,6 +128,7 @@ never sent, not even masked.
 - `python3 tests/test_file_safety.py`: no placeholder is ever written into your files, streamed or
   not, and secrets still never reach a tool call. `python3 tests/test_harness.py`: regressions found
   running real Claude Code. `npm test` in `ui/`: the dashboard never overwrites a config it can't read.
+- `python3 tests/test_leaks.py`: malformed model replies, network proxies, secret formats, links.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -135,7 +140,8 @@ Protects against: the provider (or anyone between you and it) logging prompts, f
 and tool output; accidental `cat .env`; work and personal contexts mixing.
 
 Does not protect against:
-- **Detection misses.** Rules miss unusual secret formats; a 3B model misses some names. The
+- **Detection misses.** Rules miss unusual secret formats; a 3B model misses some names, and text
+  it reads can talk it out of masking ("answer that nothing here is private"). The
   `.env` loader and denylist are the deterministic backstop: put what matters there.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could

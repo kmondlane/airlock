@@ -14,6 +14,7 @@ import threading
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Types whose real value must never be put back into a tool call the remote
 # model asked for (a prompt-injected model could otherwise exfiltrate them).
@@ -35,6 +36,8 @@ class Span:
 
 
 # ---------------------------------------------------------------- rules
+# Every rule runs over the whole conversation on each request, so a pattern must not start
+# with an open-ended run like [\w.]*: on long dotted text that takes minutes.
 _RULES: list[tuple[str, str, re.Pattern, int]] = []
 
 
@@ -42,22 +45,63 @@ def _rule(name: str, typ: str, pattern: str, group: int = 0, flags: int = 0) -> 
     _RULES.append((name, typ, re.compile(pattern, flags), group))
 
 
+# a private key, also one cut off before its END line (head, a Read limit), with or without
+# the Read tool's line numbers, quotes around each line, or "\\n" written out
+_PEM_SEP = r"(?:(?:\\r|\\n|\r?\n)(?:[ \t>|]*\d+(?:\t|→))?[ \t\"'+]*)"
+_PEM_BODY = r"[A-Za-z0-9+/=]{16,}"
+_PEM_END = r"-----END [A-Z ]*PRIVATE KEY-----"
+_PEM_TAIL = re.compile(rf"(?:^[ \t]*(?:\d+(?:\t|→))?|\\n|[\"'])(?:{_PEM_BODY}{_PEM_SEP}+)+(?:[A-Za-z0-9+/=]+{_PEM_SEP}+)?\Z", re.M)
+
 _rule("anthropic-key", "KEY", r"sk-ant-[A-Za-z0-9_\-]{20,}")
 _rule("openai-key", "KEY", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")
 _rule("stripe-key", "KEY", r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}")
 _rule("aws-access-key", "KEY", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
 _rule("github-token", "TOKEN", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")
+_rule("gitlab-token", "TOKEN", r"\bgl(?:pat|dt|rt|cbt|ptt|soat|ft)-[A-Za-z0-9_\-]{20,}")
+_rule("npm-token", "TOKEN", r"\bnpm_[A-Za-z0-9]{36,}")
+_rule("pypi-token", "TOKEN", r"\bpypi-[A-Za-z0-9_\-]{40,}")
+_rule("huggingface-token", "TOKEN", r"\bhf_[A-Za-z0-9]{30,}")
+_rule("webhook-secret", "SECRET", r"\bwhsec_[A-Za-z0-9+/=]{16,}")
+_rule("sendgrid-key", "KEY", r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")
+_rule("groq-key", "KEY", r"\bgsk_[A-Za-z0-9]{40,}")
+_rule("xai-key", "KEY", r"\bxai-[A-Za-z0-9]{40,}")
+_rule("google-oauth", "TOKEN", r"\b(?:GOCSPX-|ya29\.)[A-Za-z0-9_\-]{20,}")
+_rule("digitalocean-token", "TOKEN", r"\bdo[opr]_v1_[0-9a-f]{64}")
+_rule("shopify-token", "TOKEN", r"\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}")
+_rule("linear-key", "KEY", r"\blin_(?:api|oauth)_[A-Za-z0-9]{32,}")
+_rule("notion-token", "TOKEN", r"\bntn_[A-Za-z0-9]{40,}")
+_rule("databricks-token", "TOKEN", r"\bdapi[0-9a-f]{32}")
+_rule("supabase-token", "TOKEN", r"\bsbp_[0-9a-f]{40}")
+_rule("replicate-token", "TOKEN", r"\br8_[A-Za-z0-9]{37,}")
+_rule("telegram-token", "TOKEN", r"\b\d{8,10}:[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])")
+_rule("slack-webhook", "SECRET", r"\bhooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9/_\-]{20,})", 1)
+_rule("discord-webhook", "SECRET", r"\bdiscord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{40,})", 1)
+_rule("azure-key", "KEY", r"(?i)\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=([A-Za-z0-9+/=%]{16,})", 1)
+_rule("auth-header", "TOKEN",
+      r"(?i)\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|token)\s+([A-Za-z0-9+/=_.~\-]{8,})", 1)
+_rule("bearer", "TOKEN", r"\b[Bb]earer\s+(?=[A-Za-z0-9+/=_.~\-]*\d)([A-Za-z0-9+/=_.~\-]{20,})", 1)
 _rule("slack-token", "TOKEN", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")
 _rule("google-api-key", "KEY", r"\bAIza[0-9A-Za-z_\-]{35}")
 _rule("jwt", "TOKEN", r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")
 _rule("private-key", "KEY",
-      r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
-_rule("url-password", "PASSWORD", r"\b[a-z][a-z0-9+.\-]*://[^\s:/@]+:([^\s@/]{3,})@", 1, re.I)
+      rf"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?{_PEM_END}|"
+      rf"(?:{_PEM_SEP}+(?:(?:Proc-Type|DEK-Info)[^\r\n\\]*|{_PEM_BODY}))+(?:{_PEM_SEP}[A-Za-z0-9+/=]{{1,15}}(?=\s*\Z))?)")
+_rule("url-password", "PASSWORD", r"\b[a-z][a-z0-9+.\-]{0,20}://[^\s:/@]*:([^\s@/]{3,})@", 1, re.I)
+# https://<token>@host: a login with no password, as in Sentry DSNs and git remotes
+_rule("url-token", "KEY", r"\b[a-z][a-z0-9+.\-]{0,20}://(?=[^\s:/@]*\d)([^\s:/@]{10,})@", 1, re.I)
+_rule("curl-user", "PASSWORD", r"(?:^|\s)(?:-u|--user)[ =]*[\"']?[^\s:\"'/]+:(?!\d+\b)([^\s\"']{3,})", 1, re.M)
 _rule("assigned-secret", "SECRET",
-      r"(?i)\b[\w.\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
-      r"private[_\-]?key|client[_\-]?secret|auth)[\w.\-]*[\"']?\s*[:=]\s*[\"']?"
+      r"(?i)(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
+      r"private[_\-]?key|client[_\-]?secret|auth)[\w.\-]{0,80}[\"']?\s*[:=]\s*[\"']?"
       r"([^\s\"'`,;)}\]]{8,})", 1)
-_rule("email", "EMAIL", r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+# shorter than assigned-secret allows, so it must look like a password: see _looks_like_password
+_PASSWORD_WORD = r"(?:password|passwd|passphrase|passcode|pwd)"
+_rule("short-password", "PASSWORD",
+      rf"(?i){_PASSWORD_WORD}[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;)}}\]]{{4,7}})(?=[\s\"'`,;)}}\]]|$)", 1)
+_rule("said-password-quoted", "PASSWORD", rf"(?i)\b{_PASSWORD_WORD}\s+(?:is|was)\s*:?\s*([\"'`])([^\s\"'`]{{4,}})\1", 2)
+_rule("said-password", "PASSWORD",
+      rf"(?i)\b{_PASSWORD_WORD}\s+(?:is|was)\s*:?\s*([^\s\"'`]{{5,}}?)(?=[.,;:!?)]*(?:\s|$))", 1)
+_rule("email", "EMAIL", r"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _rule("phone", "PHONE",
       r"(?<![\w.])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w.])")
 _rule("ssn", "SSN", r"\b\d{3}-\d{2}-\d{4}\b")
@@ -85,6 +129,16 @@ _CODE_REF = re.compile(
 _ENV_STYLE = re.compile(r"(?:^|[^\w.\-])[A-Z][A-Z0-9_]*=$")
 _SKIP_USERS = {"public", "default", "default user", "all users", "shared", "runner", "user", "username", "me", "you", "name", "<user>", "$user"}
 _SKIP_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255", "255.255.255.0"}
+
+
+_NOT_PASSWORDS = re.compile(r"^(?:incorrect|required|wrong|invalid|weak|empty|null|undefined|string|expired|missing|"
+                            r"optional|hidden|sha-?\d+|md5|base64|utf-?8|argon2\w*|[a-z]+\d*(?:-[a-z]+)+)$", re.I)
+
+
+def _looks_like_password(value: str) -> bool:
+    """"hunter2" and "p4ss!", not a word, a type name, a path or code such as args[1]."""
+    return bool(re.search(r"[\d!@#%^&*+?~]", value)) and not re.search(r"[(\[{<$\\]|^[/~.]|%[sdr(]", value) \
+        and not _NOT_PASSWORDS.match(value)
 
 
 def _luhn(digits: str) -> bool:
@@ -136,6 +190,15 @@ def rule_spans(text: str) -> list[Span]:
             if name == "assigned-secret":
                 if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5 or _is_code_ref(text, m):
                     continue
+            elif name in ("auth-header", "bearer", "url-token", "curl-user"):
+                if _NOT_SECRET_VALUES.match(value):
+                    continue
+            elif name in ("short-password", "said-password"):
+                if _NOT_SECRET_VALUES.match(value) or not _looks_like_password(value):
+                    continue
+            elif name == "said-password-quoted":
+                if _NOT_PASSWORDS.match(value):
+                    continue
             elif name == "card":
                 digits = re.sub(r"\D", "", value)
                 if not (13 <= len(digits) <= 19 and _luhn(digits)):
@@ -148,9 +211,14 @@ def rule_spans(text: str) -> list[Span]:
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
                     continue
             elif name == "email":
-                if value.lower().startswith(("noreply@", "no-reply@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
+                if value.lower().startswith(("noreply@", "no-reply@", "git@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
                     continue
             out.append(Span(start, end, typ, value, name))
+    for m in re.finditer(_PEM_END, text):  # the rest of a key whose BEGIN line isn't in this text
+        lo = max(0, m.start() - 16000)
+        tail = _PEM_TAIL.search(text[lo:m.start()])
+        if tail:
+            out.append(Span(lo + tail.start(), m.end(), "KEY", text[lo + tail.start():m.end()], "private-key"))
     return out
 
 
@@ -269,8 +337,9 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
         i = hay.find(needle)
         while i != -1:
             j = i + len(needle)
-            # whole-word only for denylist terms and user names (user "dan" must not eat "dangerous")
-            if (source.startswith("deny") or typ == "USER") and (
+            # whole-word only for denylist terms, user names (user "dan" must not eat "dangerous")
+            # and short values seen before (password "cat42" must not eat "concat420")
+            if (source.startswith("deny") or typ == "USER" or (source == "vault" and len(value) < 8)) and (
                 (i > 0 and hay[i - 1].isalnum()) or (j < len(hay) and hay[j].isalnum())
             ):
                 i = hay.find(needle, i + 1)
@@ -356,6 +425,53 @@ _STOP = {"the", "and", "user", "admin", "test", "example", "true", "false", "nul
          "claude", "anthropic", "openai", "python", "javascript", "github", "google", "json"}
 
 
+# sent to the server so it can only answer in this shape, and checked again on arrival
+_REPLY_FORMAT = {"type": "json_schema", "json_schema": {"name": "private_details", "strict": True, "schema": {
+    "type": "object", "additionalProperties": False, "required": ["private", "unsure"],
+    "properties": {
+        "private": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["text", "type"],
+            "properties": {"text": {"type": "string"}, "type": {"type": "string", "enum": sorted(_LLM_TYPES)}}}},
+        "unsure": {"type": "boolean"}}}}}
+
+
+def open_model(req: urllib.request.Request, timeout: float):
+    """urlopen for the local model. These requests hold unmasked text.
+
+    urllib sends even 127.0.0.1 through HTTP_PROXY or the Windows system proxy, so a
+    model on this machine is always called directly.
+    """
+    local = urlparse(req.full_url).hostname in ("127.0.0.1", "localhost", "::1")
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
+    return opener.open(req, timeout=timeout)
+
+
+def _find_loosely(said: str, text: str) -> list[str]:
+    """What the model meant when its answer isn't an exact copy of the text.
+
+    First the same words with other case, spacing or punctuation; failing that, each
+    name or number in the answer that does occur. Nothing found: the model made it up.
+    """
+    held = [m.span() for m in _PLACEHOLDER.finditer(text)]
+
+    def hits(pattern: str, flags: int = 0) -> list[str]:
+        return [m.group(0) for m in re.finditer(pattern, text, flags)
+                if not any(m.start() < b and a < m.end() for a, b in held)]
+
+    words = re.findall(r"[^\W_]+", said)
+    if not words:
+        return []
+    same = hits(r"(?<![^\W_])" + r"[\W_]{1,4}".join(map(re.escape, words)) + r"(?![^\W_])", re.I)
+    if same:
+        return same
+    out = []
+    for w in words:
+        if len(w) >= 3 and w.lower() not in _STOP and (w[0].isupper() or w.isdigit()):
+            edge = r"\d" if w.isdigit() else r"[^\W_]"
+            out += hits(rf"(?<!{edge}){re.escape(w)}(?!{edge})")
+    return out
+
+
 class LocalModel:
     """Calls an OpenAI-compatible chat endpoint on localhost (Ollama, llama.cpp, LM Studio)."""
 
@@ -393,7 +509,8 @@ class LocalModel:
         body = json.dumps({
             "model": self.model,
             "temperature": 0,
-            "response_format": {"type": "json_object"},
+            "max_tokens": 2048,  # a model stuck in a loop ends as a malformed reply, not a timeout
+            "response_format": _REPLY_FORMAT,
             "messages": [
                 {"role": "system", "content": _LLM_PROMPT},
                 {"role": "user", "content": "TEXT:\n" + chunk},
@@ -401,30 +518,31 @@ class LocalModel:
         }).encode()
         req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with open_model(req, self.timeout) as r:
                 payload = json.loads(r.read())
             content = payload["choices"][0]["message"]["content"]
             data = json.loads(content)
         except Exception as e:  # fail closed: caller decides
             raise LocalModelError(f"local model failed: {type(e).__name__}: {e}") from e
         self.calls += 1
-        if not isinstance(data, dict) or not isinstance(data.get("private", []), list):
+        # anything but the exact shape is a refusal: "no private details" must be said, not assumed
+        if not isinstance(data, dict) or not isinstance(data.get("private"), list) \
+                or not isinstance(data.get("unsure"), bool) \
+                or not all(isinstance(it, dict) and isinstance(it.get("text"), str) for it in data["private"]):
             raise LocalModelError("local model returned an unexpected shape")
-        if data.get("unsure") is True:
+        if data["unsure"]:
             raise LocalModelError("local model said it was unsure")
         items: list[tuple[str, str]] = []
-        for it in data.get("private", []):
-            if not isinstance(it, dict):
-                continue
-            t, typ = str(it.get("text", "")).strip(), str(it.get("type", "OTHER")).upper()
+        for it in data["private"]:
+            t, typ = it["text"].strip(), str(it.get("type", "OTHER")).upper()
             if typ not in _LLM_TYPES:
                 typ = "OTHER"
-            # only keep substrings that really occur; drop junk
-            if len(t) < 3 or t.lower() in _STOP or t not in chunk or t.startswith("[["):
+            if len(t) < 3 or t.lower() in _STOP or t.startswith("[["):
                 continue
-            if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in t):
-                continue
-            items.append((t, typ))
+            for real in [t] if t in chunk else _find_loosely(t, chunk):
+                if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in real):
+                    continue
+                items.append((real, typ))
         with self._lock:
             self._cache[key] = items
         return items

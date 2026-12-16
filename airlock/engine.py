@@ -47,6 +47,50 @@ PLACEHOLDER_NOTE = (
 FILE_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 
+_URL = re.compile(r"(?:(?:https?|ftp|wss?):|www\.|(?:^|[(<\"'=])[/\\]{2})\S*$", re.I)
+_LINK_DEF = re.compile(r"\[[^\]]+\]:\s*[^\n]*$")
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
+
+
+def in_link(before: str) -> bool:
+    """Would text placed right after `before` be part of a link, image address or HTML tag?
+
+    Some apps load images and link previews by themselves, so a secret put back there is
+    sent to whoever the address names. When unclear, the answer is yes: the user then
+    sees the placeholder. Only looks back, so it also works on a stream.
+    """
+    if _URL.search(before):
+        return True
+    para = before[max((m.end() for m in _BLANK_LINE.finditer(before)), default=0):]  # links end at a blank line
+    if _LINK_DEF.search(para):
+        return True
+    for m in re.finditer(r"\]\(", para):
+        rest = para[m.end():].lstrip()
+        if rest.startswith("<"):
+            if not re.search(r"(?<!\\)>", rest):
+                return True
+            continue
+        depth = 1
+        for t in re.finditer(r"\\.|[()]", rest, re.S):
+            depth += {"(": 1, ")": -1}.get(t.group(0), 0)
+            if depth == 0:
+                break
+        else:
+            return True
+    for m in re.finditer(r"<[A-Za-z]", para):
+        quote = ""
+        for t in re.finditer(r"[\"'>]", para[m.end():]):
+            if quote:
+                quote = "" if t.group(0) == quote else quote
+            elif t.group(0) == ">":
+                break
+            else:
+                quote = t.group(0)
+        else:
+            return True
+    return False
+
+
 class Blocked(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -187,7 +231,8 @@ class Engine:
         return "".join(out)
 
     def rehydrate(self, text: str, allow_secrets: bool = True, allow_any: bool = True,
-                  json_escape: bool = False) -> str:
+                  json_escape: bool = False, before: str | None = None) -> str:
+        """`before`: for text shown to the user, what came before it. Keeps secrets out of links."""
         if "[[" not in text:
             return text
 
@@ -196,7 +241,8 @@ class Engine:
             if not hit or not allow_any:
                 return m.group(0)
             value, typ = hit
-            if typ in detect.SECRET_TYPES and not allow_secrets:
+            if typ in detect.SECRET_TYPES and (
+                    not allow_secrets or (before is not None and in_link(before + text[:m.start()]))):
                 return m.group(0)
             return json.dumps(value)[1:-1] if json_escape else value
 
@@ -403,9 +449,12 @@ class Engine:
             "is, or ask the user to change that line.")}
 
     def rehydrate_message(self, msg: dict) -> dict:
+        seen = ""  # a link can be split over two text blocks
         for b in msg.get("content", []) or []:
             if b.get("type") == "text":
-                b["text"] = self.rehydrate(b.get("text", ""))
+                text = b.get("text", "")
+                b["text"] = self.rehydrate(text, before=seen)
+                seen += text
             elif b.get("type") == "tool_use":
                 b["input"] = self.tool_input(b.get("name"), b.get("input", {}))
         return msg
@@ -423,6 +472,7 @@ class SSERewriter:
         self.e = engine
         self.blocks: dict[int, dict] = {}
         self.pending: list[str] = []
+        self.seen = ""  # all text so far, with placeholders: tells whether a secret would land in a link
 
     @staticmethod
     def _split(buf: str) -> tuple[str, str]:
@@ -435,7 +485,9 @@ class SSERewriter:
 
     def _emit(self, st: dict, text: str) -> str:
         if st["kind"] == "text":
-            return self.e.rehydrate(text)
+            out = self.e.rehydrate(text, before=self.seen)
+            self.seen += text
+            return out
         return self.e.rehydrate(text, allow_secrets=False, allow_any=st["ok"], json_escape=True)
 
     @staticmethod
