@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T00:00:00Z",
+  "title": "Design System: airlock",
+  "extensions": {
+    "colorMeta": {
+      "accent": { "role": "primary", "displayName": "Signal Blue", "canonical": "#4c8dff", "tonalRamp": ["#0b1f45", "#11306b", "#1a4594", "#2563eb", "#4c8dff", "#7aaaff", "#a9c8ff", "#dbe8ff"] },
+      "accent-fill": { "role": "primary", "displayName": "Action Blue", "canonical": "#2563eb" },
+      "accent-soft": { "role": "primary", "displayName": "Blue Wash", "canonical": "rgb(76 141 255 / 0.14)" },
+      "ok": { "role": "state", "displayName": "Running Green", "canonical": "#3ccf74", "tonalRamp": ["#06311a", "#0b4a27", "#12773a", "#1f9e52", "#3ccf74", "#6fdd97", "#a3eabd", "#d8f7e3"] },
+      "warn": { "role": "state", "displayName": "Caution Amber", "canonical": "#e2a93b", "tonalRamp": ["#352200", "#583900", "#8f5a00", "#b8801f", "#e2a93b", "#ecc272", "#f4d9a6", "#fbf0da"] },
+      "danger": { "role": "state", "displayName": "Stop Red", "canonical": "#ff5d55", "tonalRamp": ["#43090c", "#6e1218", "#a51b23", "#d1242f", "#ff5d55", "#ff8b85", "#ffb8b4", "#ffe3e1"] },
+      "ink-work": { "role": "identity", "displayName": "Work Violet", "canonical": "#8b7cff" },
+      "ink-personal": { "role": "identity", "displayName": "Personal Teal", "canonical": "#22c3b0" },
+      "bg": { "role": "neutral", "displayName": "Ground", "canonical": "#0a0c0f", "tonalRamp": ["#0a0c0f", "#101318", "#161a20", "#1b2028", "#20262e", "#2c333d", "#7d8793", "#e7eaee"] },
+      "panel": { "role": "neutral", "displayName": "Panel", "canonical": "#101318" },
+      "raised": { "role": "neutral", "displayName": "Raised", "canonical": "#161a20" },
+      "hover": { "role": "neutral", "displayName": "Hover", "canonical": "#1b2028" },
+      "line": { "role": "neutral", "displayName": "Hairline", "canonical": "#20262e" },
+      "line-strong": { "role": "neutral", "displayName": "Strong Hairline", "canonical": "#2c333d" },
+      "text": { "role": "neutral", "displayName": "Text", "canonical": "#e7eaee" },
+      "muted": { "role": "neutral", "displayName": "Muted", "canonical": "#a1aab5" },
+      "faint": { "role": "neutral", "displayName": "Faint", "canonical": "#7d8793" }
+    },
+    "typographyMeta": {
+      "figure": { "displayName": "Figure", "purpose": "24h totals on Overview." },
+      "headline": { "displayName": "Headline", "purpose": "Page title, one per view." },
+      "state": { "displayName": "State", "purpose": "Status word in each services cell." },
+      "title": { "displayName": "Title", "purpose": "Section and panel headings." },
+      "body": { "displayName": "Body", "purpose": "Table cells, nav, setting labels, buttons, inputs." },
+      "label": { "displayName": "Label", "purpose": "Descriptions, metadata, timestamps, table headers, hints." },
+      "micro": { "displayName": "Micro", "purpose": "Badges, nav count pill, chart axis ends." },
+      "mono": { "displayName": "Mono", "purpose": "Placeholders, paths, ports, model names, commands." }
+    },
+    "shadows": [
+      { "name": "pop", "value": "0 8px 24px -12px rgb(0 0 0 / 0.6), 0 1px 2px rgb(0 0 0 / 0.4)", "purpose": "Floating save bar only. Light scheme: 0 8px 24px -14px rgb(16 24 40 / 0.25), 0 1px 2px rgb(16 24 40 / 0.06)." }
+    ],
+    "motion": [
+      { "name": "ease-out-expo", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Toggle knob, chart bar height, new-row settle." },
+      { "name": "row-arrive", "value": "1.6s ease-out-expo, accent-soft to transparent", "purpose": "A new ledger row settles in from a highlight." },
+      { "name": "pulse-ring", "value": "1.8s ease-out infinite, 0 to 6px ring", "purpose": "Status dot of a running service." },
+      { "name": "control-transition", "value": "150ms background/filter/color", "purpose": "Button and nav hover." },
+      { "name": "reduced-motion", "value": "animation: none; transition: none", "purpose": "All motion off under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "One per context; filled Action Blue with white ink.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Save changes</button>",
+      "css": ".ds-btn { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; border-radius:6px; border:1px solid transparent; font:500 13px Geist, ui-sans-serif, system-ui, sans-serif; cursor:pointer; transition: background .15s, filter .15s, color .15s; } .ds-btn:focus-visible { outline:2px solid var(--accent, #4c8dff); outline-offset:2px; } .ds-btn:disabled { opacity:.5; cursor:not-allowed; } .ds-btn-primary { background: var(--accent-fill, #2563eb); color: var(--accent-ink, #fff); } .ds-btn-primary:hover { filter: brightness(1.1); }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Default button: raised fill, strong hairline.",
+      "html": "<button class=\"ds-btn2\">Restart</button>",
+      "css": ".ds-btn2 { display:inline-flex; align-items:center; height:32px; padding:0 12px; border-radius:6px; border:1px solid var(--line-strong, #2c333d); background: var(--raised, #161a20); color: var(--text, #e7eaee); font:500 13px Geist, ui-sans-serif, system-ui, sans-serif; cursor:pointer; transition: background .15s; } .ds-btn2:hover { background: var(--hover, #1b2028); } .ds-btn2:focus-visible { outline:2px solid var(--accent, #4c8dff); outline-offset:2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive action, outlined in red.",
+      "html": "<button class=\"ds-btn-danger\">Stop</button>",
+      "css": ".ds-btn-danger { display:inline-flex; align-items:center; height:32px; padding:0 12px; border-radius:6px; border:1px solid rgb(255 93 85 / .4); background: transparent; color: var(--danger, #ff5d55); font:500 13px Geist, ui-sans-serif, system-ui, sans-serif; cursor:pointer; transition: background .15s; } .ds-btn-danger:hover { background: var(--danger-soft, rgb(255 93 85 / .12)); } .ds-btn-danger:focus-visible { outline:2px solid var(--accent, #4c8dff); outline-offset:2px; }"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "32px field; blue border and 35% ring on focus.",
+      "html": "<input class=\"ds-input\" placeholder=\"Add a term\" />",
+      "css": ".ds-input { height:32px; width:240px; padding:0 10px; border-radius:6px; border:1px solid var(--line-strong, #2c333d); background: var(--panel, #101318); color: var(--text, #e7eaee); font:13px Geist, ui-sans-serif, system-ui, sans-serif; outline:none; caret-color: var(--accent, #4c8dff); transition: border-color .15s; } .ds-input::placeholder { color: var(--faint, #7d8793); } .ds-input:hover { border-color: var(--faint, #7d8793); } .ds-input:focus-visible { border-color: var(--accent, #4c8dff); box-shadow: 0 0 0 2px rgb(76 141 255 / .35); }"
+    },
+    {
+      "name": "Navigation Item",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Sidebar items; active on hover fill, crossings count pill in red wash.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-nav-item\" aria-current=\"page\" href=\"#\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"9\" rx=\"1\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"5\" rx=\"1\"/><rect x=\"14\" y=\"12\" width=\"7\" height=\"9\" rx=\"1\"/><rect x=\"3\" y=\"16\" width=\"7\" height=\"5\" rx=\"1\"/></svg>Overview</a><a class=\"ds-nav-item\" href=\"#\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><path d=\"M8 3 4 7l4 4\"/><path d=\"M4 7h16\"/><path d=\"m16 21 4-4-4-4\"/><path d=\"M20 17H4\"/></svg>Crossings<span class=\"ds-nav-count\">2</span></a></nav>",
+      "css": ".ds-nav { display:flex; flex-direction:column; gap:2px; width:216px; } .ds-nav-item { display:flex; align-items:center; gap:10px; height:32px; padding:0 10px; border-radius:6px; font:13px Geist, ui-sans-serif, system-ui, sans-serif; color: var(--muted, #a1aab5); text-decoration:none; transition: background .15s, color .15s; } .ds-nav-item svg { color: var(--faint, #7d8793); } .ds-nav-item:hover { background: rgb(27 32 40 / .6); color: var(--text, #e7eaee); } .ds-nav-item[aria-current=page] { background: var(--hover, #1b2028); color: var(--text, #e7eaee); font-weight:500; } .ds-nav-item[aria-current=page] svg { color: var(--text, #e7eaee); } .ds-nav-item:focus-visible { outline:2px solid var(--accent, #4c8dff); outline-offset:2px; } .ds-nav-count { margin-left:auto; padding:0 6px; border-radius:9999px; background: var(--danger-soft, rgb(255 93 85 / .12)); color: var(--danger, #ff5d55); font:600 11px/18px Geist, sans-serif; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Status Badges",
+      "kind": "chip",
+      "refersTo": "badge-ok",
+      "description": "State labels on a soft wash; blocked badge followed by a muted reason.",
+      "html": "<span class=\"ds-badge ds-ok\">Sent</span> <span class=\"ds-badge ds-danger\">Blocked</span> <span class=\"ds-reason\">crossing: work context in personal</span> <span class=\"ds-badge ds-idle\">model</span>",
+      "css": ".ds-badge { display:inline-flex; align-items:center; height:20px; padding:0 6px; border-radius:4px; font:500 11px Geist, ui-sans-serif, system-ui, sans-serif; } .ds-ok { background: var(--ok-soft, rgb(60 207 116 / .12)); color: var(--ok, #3ccf74); } .ds-danger { background: var(--danger-soft, rgb(255 93 85 / .12)); color: var(--danger, #ff5d55); } .ds-idle { background: var(--hover, #1b2028); color: var(--muted, #a1aab5); } .ds-reason { font:13px Geist, sans-serif; color: var(--muted, #a1aab5); }"
+    },
+    {
+      "name": "Section Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Bordered panel with title row, description and an accent link action.",
+      "html": "<section class=\"ds-panel\"><div class=\"ds-panel-head\"><div><h2>Latest requests</h2><p>What left this machine, as placeholders.</p></div><a href=\"#\">All requests</a></div><div class=\"ds-panel-body\"><code class=\"ds-ph\">[[EMAIL_1]]</code> <code class=\"ds-ph\">[[NAME_2]]</code></div></section>",
+      "css": ".ds-panel { width:420px; overflow:hidden; border-radius:8px; border:1px solid var(--line, #20262e); background: var(--panel, #101318); font-family: Geist, ui-sans-serif, system-ui, sans-serif; } .ds-panel-head { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line, #20262e); } .ds-panel-head h2 { margin:0; font:600 13px Geist, sans-serif; color: var(--text, #e7eaee); } .ds-panel-head p { margin:2px 0 0; font-size:12px; color: var(--faint, #7d8793); } .ds-panel-head a { font-size:12px; color: var(--accent, #4c8dff); text-decoration:none; } .ds-panel-head a:hover { text-decoration:underline; } .ds-panel-body { padding:16px; } .ds-ph { padding:2px 6px; border-radius:4px; border:1px solid var(--line, #20262e); background: var(--raised, #161a20); color: var(--muted, #a1aab5); font:12px 'Geist Mono', ui-monospace, Consolas, monospace; }"
+    },
+    {
+      "name": "Service Status Cell",
+      "kind": "custom",
+      "refersTo": "panel",
+      "description": "Signature: icon label, dot plus state word plus mono detail, plain explanation, one action.",
+      "html": "<div class=\"ds-svc\"><div class=\"ds-svc-label\">Proxy</div><div class=\"ds-svc-state\"><span class=\"ds-dot\"></span><strong>Running</strong><code>127.0.0.1:8787</code></div><p>Started from this dashboard 4m ago.</p></div>",
+      "css": ".ds-svc { display:flex; flex-direction:column; gap:12px; width:300px; padding:16px; border:1px solid var(--line, #20262e); border-radius:8px; background: var(--panel, #101318); font-family: Geist, ui-sans-serif, system-ui, sans-serif; } .ds-svc-label { font:500 12px Geist, sans-serif; color: var(--muted, #a1aab5); } .ds-svc-state { display:flex; align-items:center; gap:10px; } .ds-svc-state strong { font:600 17px Geist, sans-serif; color: var(--text, #e7eaee); } .ds-svc-state code { font:12px 'Geist Mono', monospace; color: var(--faint, #7d8793); } .ds-dot { width:8px; height:8px; border-radius:9999px; background: var(--ok, #3ccf74); box-shadow: 0 0 0 3px rgb(60 207 116 / .2); } .ds-svc p { margin:0; font-size:12px; color: var(--muted, #a1aab5); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Instrument Panel",
+    "overview": "A standard developer dashboard in the Linear / Vercel / Railway register, tuned to sit open all day beside a dark terminal. Near-black layered surfaces, hairline borders, small dense type, and almost no colour. The one question it must answer at a glance is \"am I protected right now?\"; everything else is one click deeper.\n\nColour is a signal, not a finish. Green, amber and red mean ok, needs attention and failed/blocked. Identity inks (work violet, personal teal) mark whose context a row belongs to. Blue is the interactive voice: primary actions, links, focus and selection. Nothing else is tinted. Dark is the default; a full light scheme follows `prefers-color-scheme: light` and swaps every token in place.\n\nDensity is the point. Body copy is 13px on a 14px root, labels and metadata 12px, and rows are tight (10px vertical). The surface stays quiet until a crossing or a failure asks for attention.",
+    "keyCharacteristics": [
+      "Sidebar shell (232px) with sectioned bordered panels on a near-black ground.",
+      "Tonal layering (bg, panel, raised, hover) and 1px lines carry depth; shadows are reserved for floating UI.",
+      "Colour = state + identity ink + interactive blue. Never decoration.",
+      "Mono for placeholders, paths, ports, model names and commands.",
+      "Private values never appear; placeholders like `[[EMAIL_1]]`, types and counts do."
+    ],
+    "rules": [
+      { "name": "The Colour Means Something Rule", "body": "A hue may appear only if it reports state, marks an identity, or marks an interactive element. If removing the colour loses no information, remove it.", "section": "colors" },
+      { "name": "The Zero Is Neutral Rule", "body": "Counts take the danger tone only when nonzero. An empty crossings list is a calm message (\"Work and personal have stayed apart.\"), not a green badge.", "section": "colors" },
+      { "name": "The Two Blues Rule", "body": "Signal Blue for lines, text and focus; Action Blue for filled controls with white ink. Do not put white text on Signal Blue.", "section": "colors" },
+      { "name": "The 11/12/13 Rule", "body": "Running text uses only 11, 12 and 13px. Larger sizes exist only for the page headline (20), service state (17) and figures (22). New sizes need a reason that fits one of those roles.", "section": "typography" },
+      { "name": "The Tabular Rule", "body": "Every count, time and figure uses tabular numerals (`.tabular`).", "section": "typography" },
+      { "name": "The Hairline Not Shadow Rule", "body": "Separate with a 1px `line` or a tonal step. A shadow means the element floats over content.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do keep colour to state (ok / warn / danger), identity ink swatches, and interactive blue.",
+      "Do show placeholders, types and counts; render placeholders, paths, ports, model names and commands in Geist Mono 12px.",
+      "Do state what a control changes and when it applies (\"Saves to {path}. The proxy applies it on its next restart.\").",
+      "Do pair every status dot with a word, and say \"Unknown\" / \"can't reach\" when status is unavailable instead of showing stale data as live.",
+      "Do keep running text at 11/12/13px with tabular numerals for all numbers.",
+      "Do use Action Blue (#2563eb) for filled controls with white ink and Signal Blue for links, focus and lines.",
+      "Do keep proxy state visible at every width (sidebar footer on desktop, top bar below 768px).",
+      "Do respect `prefers-reduced-motion`: all animation and transitions off."
+    ],
+    "donts": [
+      "Don't put a raw private value on screen, in a title attribute, or in an error message.",
+      "Don't tint panels, headers or icons for decoration, or use identity ink as text colour or fill.",
+      "Don't add shadows to panels or cards; the save bar is the only floating surface.",
+      "Don't paint a zero red or a calm empty state green.",
+      "Don't add new running-text sizes or uppercase letter-spaced labels above sections.",
+      "Don't show a primary action without saying its effect, or a saved setting without its pending-restart state."
+    ]
+  }
+}

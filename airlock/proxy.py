@@ -163,6 +163,14 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None):
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # Claude Code drops idle keep-alive connections; that's routine, not worth a traceback
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def serve(engine: Engine, host: str, port: int, upstream: str, dump_dir: str | None = None):
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(f"airlock: warning, listening on {host}, other machines can reach this proxy", file=sys.stderr)
