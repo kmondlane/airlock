@@ -45,5 +45,6 @@ cross-site writes.
   save until you fix the file. `npm test` checks this.
 - Config changes apply when the proxy restarts. The dashboard can restart a proxy it started; a
   proxy you started in a terminal has to be restarted there.
-- Stop only stops a proxy the dashboard started (tracked in `ui-proxy.json`, log in `ui-proxy.log`).
+- Stop only stops a proxy the dashboard started (tracked in `ui-proxy.json`, log in `ui-proxy.log`). It asks the
+  proxy itself for its process id first, so it can't end another program that got an old id.
 - Crossing acknowledgements live in `ui-state.json`; they don't change the ledger.

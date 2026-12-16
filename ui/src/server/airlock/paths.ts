@@ -18,6 +18,7 @@ export const AUDIT_PATH = path.join(HOME, "audit.jsonl");
 export const LEDGER_PATH = path.join(HOME, "ledger.db");
 export const UI_STATE_PATH = path.join(HOME, "ui-state.json");
 export const PROXY_STATE_PATH = path.join(HOME, "ui-proxy.json");
+export const PROXY_TOKEN_PATH = path.join(HOME, "token");
 export const PROXY_LOG_PATH = path.join(HOME, "ui-proxy.log");
 
 /** The airlock repo (holds the `airlock` package). The dashboard lives in <repo>/ui. */

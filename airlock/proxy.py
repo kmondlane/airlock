@@ -123,8 +123,12 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
         def do_GET(self):
             if not self._admit():
                 return
-            if self.path.startswith("/_airlock/"):  # asked by `airlock run`, never sent on
-                body = b'{"airlock": true}'
+            if self.path.startswith("/_airlock/"):  # asked by `airlock run` and the dashboard, never sent on
+                out: dict = {"airlock": True}
+                if self.path == "/_airlock/check":
+                    # lets the dashboard stop the proxy it started and nothing else
+                    out |= {"pid": os.getpid(), "instance": os.environ.get("AIRLOCK_INSTANCE")}
+                body = json.dumps(out).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
