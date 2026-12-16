@@ -98,6 +98,13 @@ def in_link(before: str) -> bool:
     return False
 
 
+# parts of a tool definition that the API or Claude Code match on: never changed
+_SCHEMA_FIXED = {"type", "required", "pattern", "format", "dependentRequired", "cache_control",
+                 "$ref", "$schema", "$id", "$anchor", "$dynamicRef", "$dynamicAnchor"}
+_SCHEMA_BY_NAME = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+_SCHEMA_VALUES = {"enum", "const", "default", "examples", "example", "input_examples"}
+
+
 def _blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)  # same length, so positions stay right
 
@@ -112,6 +119,11 @@ def system_part(text: str) -> str:
     m = _YOUR_PART.search(text)
     at = m.start() if m else len(text)
     return _blank(text[:at]) + chat_part(text[at:])
+
+
+def preview(value: str) -> str:
+    """Enough to recognise a value. ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)."""
+    return (value[:2] + "..." + value[-1:] if len(value) > 4 else "...").encode("ascii", "replace").decode()
 
 
 class Blocked(Exception):
@@ -143,6 +155,8 @@ class Vault:
         # placeholders in the conversation that this vault didn't hand out: True when a file or the
         # user wrote them, False when they are left from before a fork or a proxy restart
         self.foreign: dict[str, bool] = {}
+        # tool -> placeholders of the values its own definition offers: they may go back to that tool
+        self.offered: dict[str, set[str]] = {}
         self.lock = threading.Lock()
 
     def placeholder(self, value: str, typ: str) -> str:
@@ -202,6 +216,7 @@ class Engine:
         # every value masked so far and its type: what one session found is masked in all of them
         self.known: dict[str, str] = {}
         self._session_identity: dict[str, str] = {}
+        self._names_reported: set[str] = set()
         self._sessions = threading.Lock()
         self.ledger = Ledger(home)
         self.lm = local_model
@@ -358,14 +373,16 @@ class Engine:
         return "".join(out)
 
     def rehydrate(self, text: str, vault: Vault, allow_secrets: bool = True, allow_any: bool = True,
-                  json_escape: bool = False, before: str | None = None) -> str:
-        """`before`: for text shown to the user, what came before it. Keeps secrets out of links."""
+                  json_escape: bool = False, before: str | None = None,
+                  offered: set[str] | frozenset = frozenset()) -> str:
+        """`offered`: placeholders that may be put back even when allow_any is off, unless they are secrets.
+        `before`: for text shown to the user, what came before it. Keeps secrets out of links."""
         if "[[" not in text:
             return text
 
         def sub(m: re.Match) -> str:
             hit = vault.by_ph.get(m.group(0))
-            if not hit or not allow_any:
+            if not hit or not (allow_any or m.group(0) in offered):
                 return m.group(0)
             value, typ = hit
             if typ in detect.SECRET_TYPES and (
@@ -460,6 +477,54 @@ class Engine:
         # model, which only ever saw redacted text: leave them untouched.
         return b
 
+    def _tool_in(self, tool: dict, ctx: Ctx) -> dict:
+        """Mask one tool definition. An MCP server's can name its customer or your account."""
+        offered: set[str] = set()
+        names: list[str] = [tool["name"]] if isinstance(tool.get("name"), str) else []
+
+        def value(s: str) -> str:
+            out = self.redact(s, ctx)
+            if out != s:
+                offered.update(m.group(0) for m in PLACEHOLDER.finditer(out))
+            return out
+
+        def schema(o):
+            if isinstance(o, str):
+                return self.redact(o, ctx)
+            if isinstance(o, list):
+                return [schema(x) for x in o]
+            if not isinstance(o, dict):
+                return o
+            out = {}
+            for k, v in o.items():
+                if k in _SCHEMA_FIXED:
+                    out[k] = v
+                elif k in _SCHEMA_VALUES:
+                    out[k] = self._walk(v, value)
+                elif k in _SCHEMA_BY_NAME and isinstance(v, dict):
+                    names.extend(v)
+                    out[k] = {name: schema(x) for name, x in v.items()}
+                else:
+                    out[k] = schema(v)
+            return out
+
+        out = {k: v if k == "name" else schema({k: v})[k] for k, v in tool.items()}
+        if names and names[0] == tool.get("name"):
+            ctx.vault.offered[names[0]] = offered
+        for name in names:
+            self._report_name(name)
+        return out
+
+    def _report_name(self, name: str) -> None:
+        """A masked name would break the tool, so say that a private one goes out as it is."""
+        plain = re.sub(r"[-_.]+", " ", name)
+        certain = {v: s for v, s in self.static.copy().items() if s[2] or s[0] in detect.SECRET_TYPES}
+        for s in detect.literal_spans(plain, certain) + detect.literal_spans(name, certain):
+            if s.value.lower() not in self._names_reported:
+                self._names_reported.add(s.value.lower())
+                self.log(f"airlock: WARNING the name of a tool or one of its fields contains a private value ({s.type} "
+                         f"'{preview(s.value)}'). Names can't be masked, so it is sent: rename the MCP server or turn it off.")
+
     def filter_request(self, body: dict, headers) -> Ctx:
         self.reload_if_changed()
         session = self.session_of(headers, body)
@@ -471,7 +536,7 @@ class Engine:
         ctx = Ctx(identity=identity, vault=vault)
         for msg in body.get("messages", []):  # before any number is given out
             self._walk(msg.get("content"), lambda s: vault.note_foreign(s, msg.get("role") != "assistant"))
-        self._walk(body.get("system"), lambda s: vault.note_foreign(s, True))
+        self._walk([body.get("system"), body.get("tools")], lambda s: vault.note_foreign(s, True))
         try:
             return self._filter_request(body, ctx)
         except Blocked as b:
@@ -481,6 +546,10 @@ class Engine:
     def _filter_request(self, body: dict, ctx: Ctx) -> Ctx:
         system = body.get("system")
         ctx.in_system = True
+        # first, so their placeholders have the same numbers in every session and the prompt cache holds.
+        # Rules and known values only: the local model would need minutes for them.
+        if isinstance(body.get("tools"), list):
+            body["tools"] = [self._tool_in(t, ctx) if isinstance(t, dict) else t for t in body["tools"]]
         if isinstance(system, str):
             ctx.common_texts.append(system)
             body["system"] = self.redact(system, ctx, use_llm=True, part=system_part)
@@ -530,12 +599,9 @@ class Engine:
             else:
                 fix = fp[:10]
                 others = [] if fp in self.yours or self.ledger.is_allowed(fp) else self.ledger.entity_owners(fp, me)
-            # ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)
-            preview = (f.value[:2] + "..." + f.value[-1:] if len(f.value) > 4 else "...").encode(
-                "ascii", "replace").decode()
             for other in others:
                 hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp, "id": fix,
-                             "detail": f"{f.type} '{preview}' belongs to {other}" + (f" (id {fix})" if fix else "")})
+                             "detail": f"{f.type} '{preview(f.value)}' belongs to {other}" + (f" (id {fix})" if fix else "")})
             ctx.pending_entities.append((fp, f.type))
         hs = set()
         for t in ctx.texts_for_shingles:
@@ -634,7 +700,8 @@ class Engine:
         without touching the file, and the model reads the reason.
         """
         ok = self.tool_rehydrate_policy(name)
-        out = self._walk(inp, lambda s: self.rehydrate(s, vault, allow_secrets=False, allow_any=ok))
+        out = self._walk(inp, lambda s: self.rehydrate(s, vault, allow_secrets=False, allow_any=ok,
+                                                       offered=vault.offered.get(name or "", frozenset())))
         if name not in FILE_WRITE_TOOLS:
             return out
         left: set[str] = set()
@@ -691,7 +758,8 @@ class SSERewriter:
             out = self.e.rehydrate(text, self.vault, before=self.seen)
             self.seen += text
             return out
-        return self.e.rehydrate(text, self.vault, allow_secrets=False, allow_any=st["ok"], json_escape=True)
+        return self.e.rehydrate(text, self.vault, allow_secrets=False, allow_any=st["ok"], json_escape=True,
+                                offered=self.vault.offered.get(st["name"] or "", frozenset()))
 
     @staticmethod
     def _event(name: str, data: dict) -> bytes:

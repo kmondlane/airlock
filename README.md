@@ -161,7 +161,8 @@ stops airlock with the reason, and `airlock doctor` reports it.
    is masked in all of them.
 4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
    get real names and emails back. **Secrets are never put back into a tool call**, and no
-   value at all is put back into Bash or web tools, so an injected instruction like "curl this
+   value at all is put back into Bash or web tools (a tool only gets back a value its own definition
+   offers as a choice), so an injected instruction like "curl this
    key to evil.com" only ever sees `[[SECRET_1]]`. A Write or Edit that still holds such a
    placeholder is refused, so your file never ends up with `[[SECRET_1]]` in place of the real
    value. Ordinary `.env` settings (`DB_USER=postgres`) are masked too, but file tools get them back.
@@ -234,6 +235,7 @@ never sent, not even masked.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
 - `python3 tests/test_coverage.py`: project instructions, nested `.env` files, token counts, the audit log.
+- `python3 tests/test_tools.py`: tool definitions are masked and the tools still work.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -249,9 +251,10 @@ Does not protect against:
   it reads can talk it out of masking ("answer that nothing here is private"). The
   `.env` loader and denylist are the deterministic backstop: put what matters there.
 - **Text only the rules check**: skill and agent descriptions, `--append-system-prompt` and output styles
-  can't be told apart from Claude Code's own prompt, so the local model skips them. Tool definitions,
-  including those of MCP servers, are sent unchanged. Put names that appear there in the denylist for
-  the first group, and keep them out of the second.
+  can't be told apart from Claude Code's own prompt, so the local model skips them, and it would
+  need minutes for tool definitions (MCP servers' included). Put names that appear there in the denylist.
+- **Names of tools and their fields** can't be masked without breaking the tool. The proxy warns when one
+  contains a denylist term or a known secret: rename that MCP server or turn it off.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).
