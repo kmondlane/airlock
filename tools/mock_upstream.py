@@ -2,8 +2,8 @@
 
 Records every request body it receives and answers like the Messages API.
 Its reply quotes back the first placeholders it was sent, split across stream
-chunks on purpose, plus a Write tool call that uses them, so the proxy's
-put-back logic gets exercised.
+chunks on purpose, plus two Write tool calls (one with a private value, one
+that also holds a secret), so the proxy's put-back logic gets exercised.
 """
 import json, re, sys
 import socketserver
@@ -43,13 +43,14 @@ class H(BaseHTTPRequestHandler):
         secret = next((p for p in phs if re.match(r"\[\[(SECRET|KEY|PASSWORD|TOKEN)_", p)), "[[NONE_1]]")
         other = next((p for p in phs if re.match(r"\[\[(EMAIL|PERSON|ORG|TERM|PHONE)_", p)), "[[NONE_2]]")
         text = f"I can see {other} and {secret} in your files."
-        tool_input = json.dumps({"file_path": "notes.txt", "content": f"owner: {other}\nkey: {secret}\n"})
+        tool_inputs = [json.dumps({"file_path": "notes.txt", "content": f"owner: {other}\n"}),
+                       json.dumps({"file_path": "keys.txt", "content": f"owner: {other}\nkey: {secret}\n"})]
         text_only = len(sys.argv) > 3 and sys.argv[3] == "text"
         if not body.get("stream"):
             return self._json({"id": "msg_mock", "type": "message", "role": "assistant", "model": body.get("model"),
                                "content": [{"type": "text", "text": text},
-                                           {"type": "tool_use", "id": "toolu_1", "name": "Write",
-                                            "input": json.loads(tool_input)}],
+                                           *({"type": "tool_use", "id": f"toolu_{n}", "name": "Write",
+                                              "input": json.loads(t)} for n, t in enumerate(tool_inputs, 1))],
                                "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 1}})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -74,12 +75,13 @@ class H(BaseHTTPRequestHandler):
             ev("message_stop", {"type": "message_stop"})
             self.wfile.write(b"0\r\n\r\n")
             return
-        ev("content_block_start", {"type": "content_block_start", "index": 1, "content_block":
-           {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {}}})
-        for i in range(0, len(tool_input), 5):
-            ev("content_block_delta", {"type": "content_block_delta", "index": 1,
-                                       "delta": {"type": "input_json_delta", "partial_json": tool_input[i:i + 5]}})
-        ev("content_block_stop", {"type": "content_block_stop", "index": 1})
+        for n, tool_input in enumerate(tool_inputs, 1):
+            ev("content_block_start", {"type": "content_block_start", "index": n, "content_block":
+               {"type": "tool_use", "id": f"toolu_{n}", "name": "Write", "input": {}}})
+            for i in range(0, len(tool_input), 5):
+                ev("content_block_delta", {"type": "content_block_delta", "index": n,
+                                           "delta": {"type": "input_json_delta", "partial_json": tool_input[i:i + 5]}})
+            ev("content_block_stop", {"type": "content_block_stop", "index": n})
         ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 9}})
         ev("message_stop", {"type": "message_stop"})
         self.wfile.write(b"0\r\n\r\n")

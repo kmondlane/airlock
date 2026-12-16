@@ -53,7 +53,7 @@ export function IdentitiesView() {
       />
       {s.q.error && <ErrorNote>{s.q.error.message}</ErrorNote>}
       {s.q.data?.error && <div className="mb-4"><ErrorNote>{s.q.data.error}</ErrorNote></div>}
-      {!d ? (
+      {s.q.data?.error && !d ? null : !d ? (
         <Skeleton className="h-80 w-full rounded-lg" />
       ) : (
         <div className="flex flex-col gap-4">

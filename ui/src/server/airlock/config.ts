@@ -53,7 +53,18 @@ export type Settings = z.infer<typeof settingsSchema>;
 function raw(): Record<string, unknown> {
   if (!existsSync(CONFIG_PATH)) return {};
   const text = readFileSync(CONFIG_PATH, "utf8").replace(/^﻿/, "");
-  return JSON.parse(text) as Record<string, unknown>;
+  const r: unknown = JSON.parse(text);
+  if (typeof r !== "object" || r === null || Array.isArray(r)) throw new Error("it must hold a JSON object");
+  return r as Record<string, unknown>;
+}
+
+function merge(r: Record<string, unknown>) {
+  const lm = { ...DEFAULTS.local_model, ...((r.local_model as object) ?? {}) };
+  return settingsSchema.safeParse({ ...DEFAULTS, ...r, local_model: lm });
+}
+
+function problem(error: z.ZodError) {
+  return error.issues.map((i) => `${i.path.join(".") || "config"}: ${i.message}`).join("; ");
 }
 
 export function readSettings(): { settings: Settings; path: string; exists: boolean; error: string | null } {
@@ -64,14 +75,12 @@ export function readSettings(): { settings: Settings; path: string; exists: bool
   } catch (e) {
     error = `Could not read ${CONFIG_PATH}: ${(e as Error).message}`;
   }
-  const lm = { ...DEFAULTS.local_model, ...((r.local_model as object) ?? {}) };
-  const merged = { ...DEFAULTS, ...r, local_model: lm, identities: (r.identities as object) ?? DEFAULTS.identities };
-  const parsed = settingsSchema.safeParse(merged);
+  const parsed = merge(r);
   return {
     settings: parsed.success ? parsed.data : (settingsSchema.parse({ ...DEFAULTS }) as Settings),
     path: CONFIG_PATH,
     exists: existsSync(CONFIG_PATH),
-    error: error ?? (parsed.success ? null : "The config file has values the dashboard can't read; showing defaults."),
+    error: error ?? (parsed.success ? null : `The dashboard can't read ${CONFIG_PATH} (${problem(parsed.error)}). Fix it there; nothing can be saved until then.`),
   };
 }
 
@@ -80,6 +89,11 @@ export function writeSettings(s: Settings) {
   if (!s.identities[s.default_identity]) throw new Error("The default identity must be one of the identities.");
   const host = new URL(s.local_model.url).hostname;
   const r = raw();
+  // readSettings shows defaults for a file it can't read: saving those would erase the user's identities
+  const current = merge(r);
+  if (!current.success) {
+    throw new Error(`Not saved: the dashboard can't read ${CONFIG_PATH} (${problem(current.error)}). Fix it there first.`);
+  }
   const allowRemote = (r.local_model as { allow_remote?: boolean } | undefined)?.allow_remote === true;
   if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(host) && !allowRemote) {
     throw new Error("The local model must run on this machine (127.0.0.1 or localhost).");

@@ -152,7 +152,9 @@ stops airlock with the reason, and `airlock doctor` reports it.
 4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
    get real names and emails back. **Secrets are never put back into a tool call**, and no
    value at all is put back into Bash or web tools, so an injected instruction like "curl this
-   key to evil.com" only ever sees `[[SECRET_1]]`.
+   key to evil.com" only ever sees `[[SECRET_1]]`. A Write or Edit that still holds such a
+   placeholder is refused, so your file never ends up with `[[SECRET_1]]` in place of the real
+   value. Ordinary `.env` settings (`DB_USER=postgres`) are masked too, but file tools get them back.
 5. **Images and PDFs** can't be checked as text, so they are replaced with a note (`allow_images`).
 6. **Fail closed**: unknown POST paths, filter errors and model failures all refuse the request.
 7. **Audit**: `~/.airlock/audit.jsonl` records counts and placeholders per request, never values.
@@ -198,6 +200,9 @@ never sent, not even masked.
   starting its own proxy, and the dashboard (counts, escaping, host check).
 - `python3 tests/test_features.py`: the allow list (and that it never unmasks secrets),
   custom rules and their cross-identity flags, live config reload, and monitor mode.
+- `python3 tests/test_file_safety.py`: no placeholder is ever written into your files, streamed or
+  not, and secrets still never reach a tool call. `python3 tests/test_harness.py`: regressions found
+  running real Claude Code. `npm test` in `ui/`: the dashboard never overwrites a config it can't read.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -217,6 +222,8 @@ Does not protect against:
 - **Traffic that skips the proxy**: other apps, and server-side tools such as web search
   (the query is masked on the way out, but what the server looks up stays on the server).
 - **Over-masking** can make answers vaguer. That's the trade.
+- **Files written by shell commands or other tools** (`cat > file`, MCP servers) aren't checked for
+  leftover placeholders. Only Write, Edit, MultiEdit and NotebookEdit are.
 - Note-taker coverage is via exports and watched folders, not those apps' own network traffic.
 
 Tested here: real Claude Code 2.1 runs through the proxy against a mock API (masking,

@@ -88,13 +88,15 @@ def request(cwd, user_text, tool_text):
 
 
 def stream_text(sse: str):
-    text, tool = "", ""
+    text, tools = "", {}
     for line in sse.splitlines():
         if line.startswith("data:"):
-            d = json.loads(line[5:]).get("delta", {})
+            ev = json.loads(line[5:])
+            d = ev.get("delta", {})
             text += d.get("text", "")
-            tool += d.get("partial_json", "")
-    return text, tool
+            if "partial_json" in d:
+                tools[ev["index"]] = tools.get(ev["index"], "") + d["partial_json"]
+    return text, [json.loads(t) for _, t in sorted(tools.items())]
 
 
 def check(cond, msg):
@@ -120,13 +122,12 @@ def main():
     leaked = [s for s in SECRETS if s.lower() in cap.lower()]
     check(not leaked, f"tap capture holds none of the {len(SECRETS)} private values (leaked: {leaked})")
     check("[[" in cap, "tap capture shows placeholders instead")
-    text, tool = stream_text(sse)
+    text, (safe, with_secret) = stream_text(sse)
     check("[[" not in text and ("@" in text or "Whitfield" in text or "Northwind" in text),
           f"answer text comes back with real values: {text!r}")
-    tool_in = json.loads(tool)
-    check("[[" not in tool_in["content"].split("key:")[0], f"Write tool gets the real non-secret value: {tool_in['content']!r}")
-    check("[[SECRET" in tool_in["content"] or "[[KEY" in tool_in["content"] or "[[PASSWORD" in tool_in["content"],
-          "secret stays a placeholder inside the tool call")
+    check("[[" not in safe["content"], f"Write tool gets the real non-secret value: {safe['content']!r}")
+    check(list(with_secret) == ["airlock_refused"] and not any(s in json.dumps(with_secret) for s in SECRETS),
+          "a Write that holds a secret is refused, and the refusal doesn't reveal it")
 
     # 2. personal session pastes a work passage -> blocked, nothing sent
     before = CAPTURE.stat().st_size

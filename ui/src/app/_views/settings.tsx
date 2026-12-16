@@ -47,7 +47,7 @@ export function SettingsView() {
     <>
       <PageHeader title="Settings" description={s.q.data ? <>Stored in <code className="font-mono text-[12px] break-all">{s.q.data.path}</code>{!s.q.data.exists && " (not created yet: airlock is using its defaults)"}. Changes apply when the proxy restarts.</> : undefined} />
       {s.q.data?.error && <div className="mb-4"><ErrorNote>{s.q.data.error}</ErrorNote></div>}
-      {!d ? (
+      {s.q.data?.error && !d ? null : !d ? (
         <Skeleton className="h-96 w-full rounded-lg" />
       ) : (
         <div className="flex flex-col gap-4">
