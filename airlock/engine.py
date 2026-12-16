@@ -23,6 +23,12 @@ from .ledger import Ledger, append_audit
 PLACEHOLDER = re.compile(r"\[\[([A-Z]+)_(\d+)\]\]")
 # the whole rest of the line: Windows paths often contain spaces ("C:\\Users\\Alex Doe\\code")
 _CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$", re.M)
+# Claude Code's own lists. The local model is slow on them and says "unsure", which would refuse every
+# request. Everything else in <system-reminder> blocks can hold your words: CLAUDE.md, memory, commits.
+_BOILERPLATE = re.compile(r"<system-reminder>\s*(?:The following (?:skills|deferred tools) |Available agent types |"
+                          r"# MCP Server Instructions)(?:(?!<system-reminder>).)*?</system-reminder>", re.S)
+# where your own text starts in a system prompt
+_YOUR_PART = re.compile(r"^(?:Contents of [^\r\n]+:[ \t\r]*$|#? ?gitStatus\b|# claudeMd\b)", re.M)
 # types that are expected to repeat across identities on one laptop
 _NO_CROSS = {"USER", "IP"}
 
@@ -89,6 +95,22 @@ def in_link(before: str) -> bool:
         else:
             return True
     return False
+
+
+def _blank(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)  # same length, so positions stay right
+
+
+def chat_part(text: str) -> str:
+    """What the local model reads of a message typed by you or added by Claude Code."""
+    return _BOILERPLATE.sub(lambda m: _blank(m.group(0)), text)
+
+
+def system_part(text: str) -> str:
+    """What the local model reads of a system prompt: only the part that comes from your files."""
+    m = _YOUR_PART.search(text)
+    at = m.start() if m else len(text)
+    return _blank(text[:at]) + chat_part(text[at:])
 
 
 class Blocked(Exception):
@@ -178,25 +200,39 @@ class Engine:
                 self.static[term] = ("TERM", f"deny:{ident.name}", ident.name)
             for acct in ident.accounts:
                 self.static[acct] = ("EMAIL", f"account:{ident.name}", ident.name)
-        for value, var in detect.load_env_secrets(env_paths).items():
-            self.static.setdefault(value, (detect.env_value_type(value, var), "env", None))
+        self._env_lock = threading.Lock()
+        self._env_seen: set[tuple[str, str]] = set()
+        self._load_env(env_paths)
         # in every identity by nature: your name on your commits, and license texts
         self.yours = {self.ledger.fp(v) for v in osutil.git_author()}
         self.public: set[str] = set()
         for f in (Path(__file__).parent / "common").glob("*.txt"):
             self.public |= self.ledger.shingles(f.read_text(encoding="utf-8"))
 
+    def _load_env(self, paths: list[Path]) -> None:
+        for value, var in detect.load_env_secrets(paths, self.log).items():
+            self.static.setdefault(value, (detect.env_value_type(value, var), "env", None))
+
+    def _load_session_env(self, cwd: str | None, session: str) -> None:
+        """The .env files of the folder a session works in, which may not be in the config."""
+        if not cwd or cwd.startswith(("\\\\", "//")):  # never reach out to a network share
+            return
+        folder = Path(osutil.norm_path(cwd) if osutil.IS_WINDOWS else cwd)
+        with self._env_lock:  # the session's other requests wait until the values are known
+            if (session, str(folder)) not in self._env_seen:
+                if folder.is_absolute():
+                    self._load_env([folder])
+                self._env_seen.add((session, str(folder)))
+
     # ------------------------------------------------------------- text level
-    def spans(self, text: str, use_llm: bool) -> list[detect.Span]:
+    def spans(self, text: str, for_model: str = "") -> list[detect.Span]:
+        """for_model: the text with what the local model shouldn't read blanked out; "" skips the model."""
         sp = detect.literal_spans(text, {v: (t, "vault", None) for v, t in self.known.copy().items()})
-        sp += detect.literal_spans(text, self.static)
+        sp += detect.literal_spans(text, self.static.copy())
         sp += detect.rule_spans(text)
         sp += detect.table_spans(text)
         sp += self._user_echoes(text, sp)
-        if use_llm and self.lm is not None:
-            # harness boilerplate (<system-reminder> etc.) gets the rules, not the slow model
-            for_model = _HARNESS.sub(lambda m: " " * len(m.group(0)), text) if self.cfg.raw.get(
-                "skip_harness_text_in_model", True) else text
+        if for_model.strip() and self.lm is not None:
             try:
                 sp += self.lm.spans(for_model)
             except detect.LocalModelError as e:
@@ -220,7 +256,8 @@ class Engine:
                 out.append(detect.Span(m.start(), m.end(), "USER", m.group(0), "home-user-echo"))
         return out
 
-    def redact(self, text: str, ctx: Ctx, use_llm: bool = False, shingle: bool = False) -> str:
+    def redact(self, text: str, ctx: Ctx, use_llm: bool = False, shingle: bool = False, part=None) -> str:
+        """part: chat_part or system_part, to keep Claude Code's own text from the local model."""
         if not text:
             return text
         # values seen only inside harness blocks (<system-reminder> with the account
@@ -228,9 +265,10 @@ class Engine:
         harness = [] if ctx.in_system else [m.span() for m in _HARNESS.finditer(text)]
         if shingle:
             ctx.texts_for_shingles.append(text)
-        if use_llm and self.lm is not None:
+        for_model = "" if not use_llm or self.lm is None else part(text) if part else text
+        if for_model.strip():
             ctx.llm_used = True
-        spans = self.spans(text, use_llm)
+        spans = self.spans(text, for_model)
         if not spans:
             return text
         out, pos = [], 0
@@ -289,13 +327,9 @@ class Engine:
                 sid = ""
         return sid if isinstance(sid, str) else ""
 
-    def identity_for(self, headers, body: dict, session: str = "") -> str:
-        h = headers.get("x-airlock-identity")
-        if h is not None:
-            try:
-                return self.cfg.check_identity(h)
-            except UnknownIdentity as e:
-                raise Blocked(f"{e}. Nothing was sent.") from e
+    @staticmethod
+    def folder_of(body: dict) -> str | None:
+        """The folder Claude Code says it works in."""
         system = body.get("system")
         sys_text = system if isinstance(system, str) else " ".join(
             b.get("text", "") for b in (system or []) if isinstance(b, dict))
@@ -307,24 +341,36 @@ class Engine:
             first_user += " " + (c if isinstance(c, str) else " ".join(
                 b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"))
         m = _CWD.search(sys_text) or _CWD.search(first_user)
-        if m is None and session in self._session_identity:
+        return m.group(1) if m else None
+
+    def identity_for(self, headers, body: dict, session: str = "", folder: str | None = None) -> str:
+        h = headers.get("x-airlock-identity")
+        if h is not None:
+            try:
+                return self.cfg.check_identity(h)
+            except UnknownIdentity as e:
+                raise Blocked(f"{e}. Nothing was sent.") from e
+        if folder is None and session in self._session_identity:
             return self._session_identity[session]  # titles and summaries don't name the folder
-        name = self.cfg.identity_for_path(m.group(1) if m else None) or self.cfg.default_identity
-        if m is not None and session:
+        name = self.cfg.identity_for_path(folder) or self.cfg.default_identity
+        if folder is not None and session:
             self._session_identity[session] = name
         return name
 
     # ------------------------------------------------------------- requests
-    def _block_in(self, b: dict, ctx: Ctx, role: str):
+    def _block_in(self, b: dict, ctx: Ctx, role: str, in_result: bool = False):
         t = b.get("type")
         if t == "text":
-            b["text"] = self.redact(b.get("text", ""), ctx, use_llm=(role == "user"), shingle=(role == "user"))
+            # a file or web page can contain a made-up <system-reminder>: tool results are read whole
+            part = None if in_result else system_part if role == "system" else chat_part
+            b["text"] = self.redact(b.get("text", ""), ctx, use_llm=(role != "assistant"), shingle=(role == "user"),
+                                    part=part)
         elif t == "tool_result":
             c = b.get("content")
             if isinstance(c, str):
                 b["content"] = self.redact(c, ctx, use_llm=True, shingle=True)
             elif isinstance(c, list):
-                b["content"] = [self._block_in(x, ctx, role) for x in c if isinstance(x, dict)]
+                b["content"] = [self._block_in(x, ctx, role, in_result=True) for x in c if isinstance(x, dict)]
         elif t in ("tool_use", "server_tool_use"):
             b["input"] = self._walk(b.get("input", {}), lambda s: self.redact(s, ctx))
         elif t in ("image", "document") and not self.cfg.allow_images:
@@ -336,7 +382,9 @@ class Engine:
 
     def filter_request(self, body: dict, headers) -> Ctx:
         session = self.session_of(headers, body)
-        identity = self.identity_for(headers, body, session)
+        folder = self.folder_of(body)
+        identity = self.identity_for(headers, body, session, folder)
+        self._load_session_env(folder, session)
         with self._sessions:
             vault = self.vaults.setdefault((identity, session), Vault())
         ctx = Ctx(identity=identity, vault=vault)
@@ -347,12 +395,12 @@ class Engine:
         ctx.in_system = True
         if isinstance(system, str):
             ctx.common_texts.append(system)
-            body["system"] = self.redact(system, ctx)
+            body["system"] = self.redact(system, ctx, use_llm=True, part=system_part)
         elif isinstance(system, list):
             for b in system:
                 if isinstance(b, dict) and b.get("type") == "text":
                     ctx.common_texts.append(b.get("text", ""))
-                    b["text"] = self.redact(b.get("text", ""), ctx)
+                    b["text"] = self.redact(b.get("text", ""), ctx, use_llm=True, part=system_part)
         ctx.in_system = False
         if self.cfg.raw.get("placeholder_note", True):
             # without this Claude says "the names are masked" and the user then reads that
@@ -375,7 +423,8 @@ class Engine:
                 ctx.common_texts += [c] if isinstance(c, str) else [
                     b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
             if isinstance(c, str):
-                msg["content"] = self.redact(c, ctx, use_llm=(role == "user"), shingle=(role == "user"))
+                msg["content"] = self.redact(c, ctx, use_llm=(role != "assistant"), shingle=(role == "user"),
+                                             part=system_part if role == "system" else chat_part)
             elif isinstance(c, list):
                 msg["content"] = [self._block_in(b, ctx, role) for b in c if isinstance(b, dict)]
         ctx.in_system = False
@@ -470,6 +519,17 @@ class Engine:
                                     if f.value in ctx.vault.by_value}),
             "images_dropped": ctx.images_dropped, "local_model": ctx.llm_used, "blocked": blocked,
         })
+
+    def audit_refusal(self, headers, body, path: str, reason: str) -> None:
+        """A request refused before there was anything to count. Never holds its text."""
+        body = body if isinstance(body, dict) else {}
+        try:
+            identity = self.identity_for(headers, body, self.session_of(headers, body), self.folder_of(body))
+        except Exception:  # an unknown name or a malformed body: that may be why it was refused
+            identity = "unknown"
+        append_audit(self.home, {
+            "ts": time.time(), "path": path[:200], "identity": identity, "redacted": {}, "placeholders": [],
+            "images_dropped": 0, "local_model": False, "blocked": reason[:500]})
 
     # ------------------------------------------------------------- responses
     def tool_rehydrate_policy(self, tool_name: str | None) -> bool:

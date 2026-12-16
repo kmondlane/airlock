@@ -76,10 +76,13 @@ working in, else `default_identity`. A name that isn't configured is refused, ne
    Google, GitLab, npm, PyPI, Hugging Face, SendGrid, DigitalOcean, Shopify, Notion and others;
    webhook secrets; JWTs; `Authorization` headers; private keys, even cut off; passwords and tokens
    in URLs, in `password=` style assignments and in "my password is ..." (checked to look like one); emails, phones, SSNs, Luhn-valid card numbers, IPs, your username in home
-   paths; every value in your `.env` files; your denylist terms and account emails.
+   paths; every value in your `.env` files, subfolders included (the configured folders, the one airlock
+   starts in, and the one each session works in); your denylist terms and account emails.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
    Down, slow, malformed or "unsure" → the request is refused (`--fail-open` to override).
+   It also reads your part of what Claude Code adds by itself: `CLAUDE.md`, rules, memory and recent
+   commits. That adds about 10 to 30 seconds to the first request, then it is cached.
    A model on this machine is always called directly, never through `HTTP_PROXY`.
 3. **Placeholders** are stable for the session, so the model can still reason ("email
    `[[EMAIL_2]]` belongs to `[[PERSON_1]]`"). Each session has its own (subagents and resumed chats
@@ -96,6 +99,7 @@ working in, else `default_identity`. A name that isn't configured is refused, ne
 5. **Images and PDFs** can't be checked as text, so they are replaced with a note (`allow_images`).
 6. **Fail closed**: unknown POST paths, filter errors and model failures all refuse the request.
 7. **Audit**: `~/.airlock/audit.jsonl` records counts and placeholders per request, never values.
+   Refused requests are there too, with the reason.
 
 ## Cross-contamination between identities
 
@@ -150,6 +154,7 @@ never sent, not even masked.
 - `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
+- `python3 tests/test_coverage.py`: project instructions, nested `.env` files, token counts, the audit log.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -164,6 +169,10 @@ Does not protect against:
 - **Detection misses.** Rules miss unusual secret formats; a 3B model misses some names, and text
   it reads can talk it out of masking ("answer that nothing here is private"). The
   `.env` loader and denylist are the deterministic backstop: put what matters there.
+- **Text only the rules check**: skill and agent descriptions, `--append-system-prompt` and output styles
+  can't be told apart from Claude Code's own prompt, so the local model skips them. Tool definitions,
+  including those of MCP servers, are sent unchanged. Put names that appear there in the denylist for
+  the first group, and keep them out of the second.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).
