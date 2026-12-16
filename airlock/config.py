@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
@@ -63,6 +65,10 @@ class Identity:
     accounts: list[str] = field(default_factory=list)
 
 
+class UnknownIdentity(ValueError):
+    pass
+
+
 @dataclass
 class Config:
     raw: dict
@@ -74,6 +80,12 @@ class Config:
             return self.raw[item]
         except KeyError:
             raise AttributeError(item) from None
+
+    def check_identity(self, name: str) -> str:
+        """A mistyped identity must stop, not quietly count as the default one."""
+        if name not in self.identities:
+            raise UnknownIdentity(f"there is no identity {name!r}. Configured: {', '.join(sorted(self.identities))}")
+        return name
 
     def identity_for_path(self, cwd: str | None) -> str | None:
         if not cwd:
@@ -96,6 +108,26 @@ class Config:
         return best
 
 
+def proxy_token(home: Path) -> str:
+    """Shared by `serve` and `run`: shows that a request comes from a session airlock started.
+
+    One per airlock home and kept between runs, so restarting the proxy doesn't cut off open sessions.
+    """
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    f = home / "token"
+    try:
+        with os.fdopen(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            out.write(secrets.token_hex(32))
+    except FileExistsError:
+        pass
+    for _ in range(20):  # another airlock may be writing it right now
+        token = f.read_text(encoding="ascii", errors="replace").strip()
+        if len(token) >= 32:
+            return token
+        time.sleep(0.05)
+    raise SystemExit(f"airlock: {f} is damaged. Delete it, then restart airlock and your sessions.")
+
+
 def _merge(base: dict, extra: dict) -> dict:
     out = dict(base)
     for k, v in extra.items():
@@ -114,6 +146,9 @@ def load(path: str | None = None) -> Config:
         # relative paths are taken from the folder you start airlock in
         ident.paths = [str(Path(x).expanduser().resolve()) for x in ident.paths]
         idents[name] = ident
+    if raw["default_identity"] not in idents:
+        raise SystemExit(f"airlock: default_identity is {raw['default_identity']!r}, which is not one of the "
+                         f"configured identities ({', '.join(sorted(idents)) or 'none'}). Fix it in {p}.")
     raw["env_paths"] = [str(Path(x).expanduser().resolve()) for x in raw.get("env_paths", [])]
     if raw.get("mode", "enforce") not in ("enforce", "monitor"):
         raise SystemExit(f"airlock: mode must be enforce or monitor, not {raw.get('mode')!r} ({p})")

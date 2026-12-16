@@ -78,8 +78,10 @@ airlock refuses to send anything: start the Ollama app and try again (`airlock d
 balloon), and paths like `C:\Users\you\code`, `C:/Users/you/code` and `/c/Users/you/code` all
 match.
 
-`run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus an identity header) and starts
-the command. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
+`run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus a token and an identity header) and
+starts the command. The proxy refuses everything else, web pages included: its answers hold your real
+values. The token is in `~/.airlock/token`; to set things up by hand, add
+`x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
 the `Authorization` header untouched).
 
 `airlock init` writes `~/.airlock/config.json` (on Windows, `$HOME\.airlock\config.json`). You can also edit it by hand; see `demo/airlock.config.json`:
@@ -97,7 +99,7 @@ the `Authorization` header untouched).
 ```
 
 Identity comes from the `--identity` header, else from which configured folder Claude Code is
-working in, else `default_identity`.
+working in, else `default_identity`. A name that isn't configured is refused, never treated as the default.
 
 ### Try it first: monitor mode
 
@@ -208,6 +210,7 @@ never sent, not even masked.
   not, and secrets still never reach a tool call. `python3 tests/test_harness.py`: regressions found
   running real Claude Code. `npm test` in `ui/`: the dashboard never overwrites a config it can't read.
 - `python3 tests/test_leaks.py`: malformed model replies, network proxies, secret formats, links.
+- `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -225,6 +228,7 @@ Does not protect against:
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).
+- **Programs running as you** can read the token (and your files) and use the proxy.
 - **Traffic that skips the proxy**: other apps, and server-side tools such as web search
   (the query is masked on the way out, but what the server looks up stays on the server).
 - **Over-masking** can make answers vaguer. That's the trade.

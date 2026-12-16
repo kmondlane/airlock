@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import detect, osutil
-from .config import Config
+from .config import Config, UnknownIdentity
 from .ledger import _REMINDER as _HARNESS
 from .ledger import Ledger, append_audit
 
@@ -322,8 +322,11 @@ class Engine:
     # ------------------------------------------------------------- identity
     def identity_for(self, headers, body: dict) -> str:
         h = headers.get("x-airlock-identity")
-        if h and h in self.cfg.identities:
-            return h
+        if h is not None:
+            try:
+                return self.cfg.check_identity(h)
+            except UnknownIdentity as e:
+                raise Blocked(f"{e}. Nothing was sent.") from e
         system = body.get("system")
         sys_text = system if isinstance(system, str) else " ".join(
             b.get("text", "") for b in (system or []) if isinstance(b, dict))
