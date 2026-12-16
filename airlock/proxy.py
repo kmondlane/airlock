@@ -190,7 +190,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 os.makedirs(dump_dir, exist_ok=True)
                 with open(os.path.join(dump_dir, f"{time.time():.3f}.json"), "wb") as f:
                     f.write(out)
-            self._forward(out, rewrite=(path == "/v1/messages"))
+            self._forward(out, vault=ctx.vault if path == "/v1/messages" else None)
 
         def _monitor(self, raw: bytes, path: str):
             """Monitor mode: check a copy, log what would happen, send the original unchanged."""
@@ -214,9 +214,10 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
             engine.log(f"airlock: MONITOR [{ctx.identity}] {path} sent unchanged; would mask "
                        f"{len(ctx.findings)}{f' ({kinds})' if kinds else ''}"
                        + (f"; WOULD BLOCK: {would}" if would else ""))
-            self._forward(raw, rewrite=False)
+            self._forward(raw)
 
-        def _forward(self, body: bytes | None, rewrite: bool = False):
+        def _forward(self, body: bytes | None, vault=None):
+            """vault: whose values to put back into the answer; None leaves it as it is."""
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
             headers["Accept-Encoding"] = "identity"
             headers["Host"] = up.netloc
@@ -240,17 +241,17 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             try:
-                if rewrite and resp.status == 200 and "text/event-stream" in ctype:
-                    sse = SSERewriter(engine)
+                if vault and resp.status == 200 and "text/event-stream" in ctype:
+                    sse = SSERewriter(engine, vault)
                     while True:
                         line = resp.readline()
                         if not line:
                             break
                         self._chunk(sse.feed_line(line.decode("utf-8").rstrip("\r\n")))
                     self._chunk(sse.feed_line(""))
-                elif rewrite and resp.status == 200 and "json" in ctype:
+                elif vault and resp.status == 200 and "json" in ctype:
                     msg = json.loads(resp.read())
-                    self._chunk(json.dumps(engine.rehydrate_message(msg)).encode())
+                    self._chunk(json.dumps(engine.rehydrate_message(msg, vault)).encode())
                 else:
                     while True:
                         data = resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)

@@ -152,7 +152,9 @@ stops airlock with the reason, and `airlock doctor` reports it.
    what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
    A model on this machine is always called directly, never through `HTTP_PROXY`.
 3. **Placeholders** are stable for the session, so the model can still reason ("email
-   `[[EMAIL_2]]` belongs to `[[PERSON_1]]`").
+   `[[EMAIL_2]]` belongs to `[[PERSON_1]]`"). Each session has its own (subagents and resumed chats
+   share theirs), so one session can never be shown another's value. A value found in one session
+   is masked in all of them.
 4. **Put back**: real values go back into the streamed answer. File tools (Read, Edit, Write…)
    get real names and emails back. **Secrets are never put back into a tool call**, and no
    value at all is put back into Bash or web tools, so an injected instruction like "curl this
@@ -175,7 +177,21 @@ airlock keeps a ledger (`~/.airlock/ledger.db`) of keyed hashes (HMAC with a loc
   meeting is recognised in a personal chat even if it has no keywords.
 
 Harness boilerplate (Claude Code's system prompt and `<system-reminder>` blocks) is excluded so
-it doesn't look like shared context.
+it doesn't look like shared context. So are common license texts (MIT, ISC, BSD, Apache 2.0, MPL) and
+the name and email in your global git config, which are on your commits everywhere. To keep one of
+those apart after all, put the address in that identity's `accounts`.
+
+If something else really belongs in both, the block message gives you an id:
+
+```sh
+bin/airlock allow-crossing b436dd4791             # this detail or passage may be in every identity
+bin/airlock allow-crossing "Dana Wu"              # the same, before it is ever blocked
+bin/airlock allow-crossing --file CONTRIBUTING.md # all text of a file you share between them
+bin/airlock allow-crossing --list                 # and --remove ID to take one back
+```
+
+It is still masked, works at once in a running proxy, and is stored as a hash. Denylist terms and
+account emails can't be allowed: the config says whose they are.
 
 - **Live, in the agent**: a crossing blocks the request (or warns, with `--warn`), shows the
   reason in Claude Code, and pops a desktop notification.
@@ -211,6 +227,8 @@ never sent, not even masked.
   running real Claude Code. `npm test` in `ui/`: the dashboard never overwrites a config it can't read.
 - `python3 tests/test_leaks.py`: malformed model replies, network proxies, secret formats, links.
 - `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
+- `python3 tests/test_sessions.py`: each session has its own placeholders.
+  `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -247,7 +265,8 @@ both before you demo.
 ```
 airlock/detect.py   rules, .env loader, local-model detector
 airlock/engine.py   masking, putting values back (incl. streamed), identity and crossing checks
-airlock/ledger.py   hashed provenance ledger (sqlite)
+airlock/ledger.py   hashed provenance ledger (sqlite), including your exceptions
+airlock/common/     public license texts that never count as a crossing
 airlock/proxy.py    the HTTP proxy (stdlib only)
 airlock/ask.py      strict "smallest question" mode
 airlock/admin.py    `init` and `doctor`

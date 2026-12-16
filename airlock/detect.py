@@ -234,6 +234,9 @@ def rule_spans(text: str) -> list[Span]:
             elif name in ("home-user", "home-user-win", "git-user", "git-author"):
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
                     continue
+                # the trailer Claude Code puts on every commit isn't about a person
+                if name == "git-author" and text[end:end + 30].lstrip().startswith("<noreply@anthropic.com>"):
+                    continue
             elif name == "person-name":
                 if not_private(value) or value.split()[-1].lower().strip(".") in _NOT_SURNAME:
                     continue

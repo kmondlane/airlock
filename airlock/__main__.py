@@ -6,6 +6,7 @@
   python3 -m airlock ingest --identity work --source otter FILE...   log notes into the ledger
   python3 -m airlock watch --identity personal --source granola DIR  flag new notes live
   python3 -m airlock ask "QUESTION" FILE...     send only the smallest generic question
+  python3 -m airlock allow-crossing ID          let a blocked detail or passage be in every identity
   python3 -m airlock report                     after-the-fact cross-contamination review
   python3 -m airlock init                       write your config (work and personal folders)
   python3 -m airlock doctor                     check the setup and say how to fix it
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -210,6 +212,48 @@ def cmd_watch(args):
         time.sleep(args.interval)
 
 
+def cmd_allow_crossing(args):
+    eng = _engine(args, need_model=False)
+    led = eng.ledger
+    if args.list:
+        for a in led.allowed():
+            size = f", {a['size']} overlapping 8-word passages" if a["kind"] == "passage" else ""
+            print(f"  {a['id']}  {a['kind']}{size}, allowed {datetime.fromtimestamp(a['ts']):%Y-%m-%d %H:%M}")
+        return
+    if not args.what:
+        sys.exit("airlock allow-crossing: give the id from the block message, the value itself, or --file FILE")
+    if args.remove:
+        for id_ in args.what:
+            if not led.disallow(id_):
+                sys.exit(f"airlock allow-crossing: {id_} isn't in the list. See: airlock allow-crossing --list")
+            print(f"{id_}: blocked again when it crosses")
+        return
+    todo, owners = [], {led.fp(v): owner for v, (_, _, owner) in eng.static.items() if owner}
+    for w in args.what:  # check them all before changing anything
+        if args.file:
+            hs = led.shingles(_read(Path(w)))
+            if not hs:
+                sys.exit(f"airlock allow-crossing: {w} has no passage to allow (fewer than 8 words)")
+            todo.append((led.passage_id(hs), "passage", hs))
+            continue
+        if re.fullmatch(r"p?[0-9a-f]{10}", w):
+            owner = next((o for fp, o in owners.items() if fp[:10] == w), None)
+            found = led.flagged(w)
+            if not found and not owner:
+                sys.exit(f"airlock allow-crossing: nothing was flagged under {w}")
+            kind, hs = found or ("detail", set())
+        else:
+            kind, hs = "detail", {led.fp(w)}
+            owner = owners.get(led.fp(w))
+        if owner:
+            sys.exit(f"airlock allow-crossing: {w} is in the denylist or accounts of {owner}. Take it out there instead.")
+        todo.append((w if kind == "passage" else min(hs)[:10], kind, hs))
+    for id_, kind, hs in todo:
+        led.allow(id_, kind, hs)
+        print(f"{id_}: this {kind} may now be in every identity (it is still masked). "
+              f"Undo: airlock allow-crossing --remove {id_}")
+
+
 def cmd_report(args):
     from .dashboard import summarize
     eng = _engine(args, need_model=False)
@@ -319,6 +363,13 @@ def main(argv=None):
     a.add_argument("--upstream", default=os.environ.get("AIRLOCK_UPSTREAM", "https://api.anthropic.com"))
     a.add_argument("--yes", action="store_true", help="don't ask before sending")
     a.set_defaults(fn=cmd_ask)
+
+    ac = sub.add_parser("allow-crossing", help="let a blocked detail or passage be in every identity")
+    ac.add_argument("what", nargs="*", help="id from the block message or report, or the value itself")
+    ac.add_argument("--file", action="store_true", help="WHAT is a file: allow all its text, e.g. a shared policy")
+    ac.add_argument("--list", action="store_true", help="show what is allowed")
+    ac.add_argument("--remove", action="store_true", help="take back an exception")
+    ac.set_defaults(fn=cmd_allow_crossing)
 
     rp = sub.add_parser("report", help="after-the-fact cross-contamination review")
     rp.add_argument("--days", type=float, default=7)

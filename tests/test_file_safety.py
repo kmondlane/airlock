@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from airlock import config  # noqa: E402
-from airlock.engine import Engine, SSERewriter  # noqa: E402
+from airlock.engine import Engine, SSERewriter, Vault  # noqa: E402
 
 KEY = "sk-ant-" + "Q7x" * 10
 
@@ -35,13 +35,18 @@ def sent(e, text):
     return body["messages"][0]["content"][0]["content"]
 
 
+def vault(e):
+    return e.vaults.setdefault(("work", ""), Vault())
+
+
 def plain(e, name, inp):
-    return e.rehydrate_message({"content": [{"type": "tool_use", "name": name, "input": inp}]})["content"][0]["input"]
+    return e.rehydrate_message({"content": [{"type": "tool_use", "name": name, "input": inp}]}, vault(e))[
+        "content"][0]["input"]
 
 
 def streamed(e, name, inp, size=5):
     """The same tool call through the streaming path, split into small pieces."""
-    sse, out, raw = SSERewriter(e), b"", json.dumps(inp)
+    sse, out, raw = SSERewriter(e, vault(e)), b"", json.dumps(inp)
     events = [{"type": "content_block_start", "index": 0,
                "content_block": {"type": "tool_use", "id": "t", "name": name, "input": {}}}]
     events += [{"type": "content_block_delta", "index": 0,

@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from airlock import ask, config, detect  # noqa: E402
-from airlock.engine import Blocked, Engine, SSERewriter  # noqa: E402
+from airlock.engine import Blocked, Engine, SSERewriter, Vault  # noqa: E402
 
 KEY = "sk-ant-" + "Q7x" * 10
 
@@ -169,7 +169,7 @@ class MoreSecretRules(unittest.TestCase):
                 out = sent(e, text)
                 self.assertNotIn(secret, out)
                 self.assertTrue(any(f.type in detect.SECRET_TYPES for f in self.findings(text)), "must count as a secret")
-                self.assertEqual(e.rehydrate(out), text, "the user still sees the real value")
+                self.assertEqual(e.rehydrate(out, vault(e)), text, "the user still sees the real value")
 
     @staticmethod
     def findings(text):
@@ -209,8 +209,12 @@ class MoreSecretRules(unittest.TestCase):
                 self.assertEqual(sent(engine(), text), text)
 
 
+def vault(e):
+    return e.vaults.setdefault(("work", ""), Vault())
+
+
 def streamed(e, texts, size=4):
-    sse, out = SSERewriter(e), b""
+    sse, out = SSERewriter(e, vault(e)), b""
     for n, text in enumerate(texts):
         events = [{"type": "content_block_start", "index": n, "content_block": {"type": "text", "text": ""}}]
         events += [{"type": "content_block_delta", "index": n, "delta": {"type": "text_delta", "text": text[i:i + size]}}
@@ -224,7 +228,7 @@ def streamed(e, texts, size=4):
 
 
 def plain(e, texts):
-    msg = e.rehydrate_message({"content": [{"type": "text", "text": t} for t in texts]})
+    msg = e.rehydrate_message({"content": [{"type": "text", "text": t} for t in texts]}, vault(e))
     return "".join(b["text"] for b in msg["content"])
 
 
