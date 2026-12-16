@@ -1,7 +1,9 @@
 import "server-only";
 
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +14,7 @@ import {
   HOME,
   PROXY_LOG_PATH,
   PROXY_STATE_PATH,
+  PROXY_TOKEN_PATH,
   REPO_ROOT,
   configArgs,
   hasPackage,
@@ -21,7 +24,9 @@ import {
 
 const run = promisify(execFile);
 
-/** A TCP connect only: an HTTP request to the proxy would be forwarded to Anthropic. */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A TCP connect only: whatever listens there may not be airlock. */
 export function portOpen(port: number, host = "127.0.0.1", timeout = 600): Promise<boolean> {
   return new Promise((resolve) => {
     const s = net.connect({ port, host });
@@ -35,37 +40,71 @@ export function portOpen(port: number, host = "127.0.0.1", timeout = 600): Promi
   });
 }
 
-type Managed = { pid: number; port: number; upstream: string; startedAt: number };
+/**
+ * What the dashboard remembers about the proxy it started. There is no process id in it on
+ * purpose: once a proxy is gone, the system gives its id to some other program.
+ */
+type Managed = { instance: string; port: number; upstream: string; startedAt: number };
 
 function managed(): Managed | null {
   try {
-    return JSON.parse(readFileSync(PROXY_STATE_PATH, "utf8")) as Managed;
+    const m = JSON.parse(readFileSync(PROXY_STATE_PATH, "utf8")) as Managed;
+    return typeof m.instance === "string" && m.instance ? m : null;
   } catch {
     return null;
   }
 }
 
-function alive(pid: number) {
+function getJson(port: number, url: string, headers: Record<string, string> = {}): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const req = http.get({ host: "127.0.0.1", port, path: url, headers, agent: false, timeout: 2000 }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => {
+        text += d;
+        if (text.length > 10_000) req.destroy(); // not airlock
+      });
+      res.on("close", () => {
+        try {
+          const v = JSON.parse(text) as unknown;
+          resolve(v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+  });
+}
+
+/** The process id of the proxy we started, as told by that proxy itself, or null if it isn't there. */
+async function runningPid(m: Managed): Promise<number | null> {
+  // like `airlock run`: don't show the token to a program that isn't airlock
+  if ((await getJson(m.port, "/_airlock/hello"))?.airlock !== true) return null;
+  let token: string;
   try {
-    process.kill(pid, 0);
-    return true;
+    token = readFileSync(PROXY_TOKEN_PATH, "utf8").trim();
   } catch {
-    return false;
+    return null;
   }
+  const r = await getJson(m.port, "/_airlock/check", { "x-airlock-token": token });
+  return r?.instance === m.instance && Number.isInteger(r.pid) && (r.pid as number) > 0 ? (r.pid as number) : null;
 }
 
 export async function proxyStatus(port = 8787) {
   const m = managed();
-  const mine = m && alive(m.pid) ? m : null;
+  const pid = m && (await runningPid(m));
+  const mine = pid ? m : null;
   const p = mine?.port ?? port;
-  const up = await portOpen(p);
+  const up = mine ? true : await portOpen(p);
   return {
     up,
     port: p,
-    managed: Boolean(mine && up),
+    managed: Boolean(mine),
     upstream: mine?.upstream ?? null,
     startedAt: mine?.startedAt ?? null,
-    pid: mine?.pid ?? null,
+    pid: pid ?? null,
     canStart: hasPackage(),
   };
 }
@@ -78,21 +117,19 @@ export async function startProxy(port: number, upstream: string) {
   mkdirSync(HOME, { recursive: true });
   const log = openSync(PROXY_LOG_PATH, "a");
   const py = python();
+  const state: Managed = { instance: randomUUID(), port, upstream, startedAt: Date.now() / 1000 };
   const child = spawn(
     py.cmd,
     [...py.args, "-m", "airlock", ...configArgs(), "serve", "--port", String(port), "--upstream", upstream],
-    { cwd: REPO_ROOT, env: pythonEnv(), detached: true, stdio: ["ignore", log, log], windowsHide: true },
+    { cwd: REPO_ROOT, env: { ...pythonEnv(), AIRLOCK_INSTANCE: state.instance }, detached: true, stdio: ["ignore", log, log], windowsHide: true },
   );
   child.unref();
   if (!child.pid) throw new Error(`Could not start ${py.cmd}. Is Python 3.10+ installed?`);
-  writeFileSync(
-    PROXY_STATE_PATH,
-    JSON.stringify({ pid: child.pid, port, upstream, startedAt: Date.now() / 1000 } satisfies Managed),
-  );
+  writeFileSync(PROXY_STATE_PATH, JSON.stringify(state));
   for (let i = 0; i < 40; i++) {
-    if (await portOpen(port)) return proxyStatus(port);
-    if (!alive(child.pid)) break;
-    await new Promise((r) => setTimeout(r, 250));
+    if (await runningPid(state)) return proxyStatus(port);
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    await sleep(250);
   }
   throw new Error(`The proxy did not start. Last log lines:\n${proxyLog(8).join("\n")}`);
 }
@@ -100,16 +137,17 @@ export async function startProxy(port: number, upstream: string) {
 export async function stopProxy() {
   const m = managed();
   if (!m) throw new Error("This dashboard did not start the running proxy. Stop it from its own terminal.");
-  if (alive(m.pid)) {
+  const pid = await runningPid(m);
+  if (pid) {
     if (process.platform === "win32") {
-      await run("taskkill", ["/PID", String(m.pid), "/T", "/F"]).catch(() => undefined);
+      await run("taskkill", ["/PID", String(pid), "/T", "/F"]).catch(() => undefined);
     } else {
-      try {
-        process.kill(-m.pid, "SIGTERM"); // the whole process group: detached spawn leads one
-      } catch {
-        process.kill(m.pid, "SIGTERM");
-      }
+      process.kill(pid, "SIGTERM");
     }
+    for (let i = 0; i < 20 && (await portOpen(m.port)); i++) await sleep(100);
+    if (await portOpen(m.port)) throw new Error(`The proxy on port ${m.port} did not stop. Close it from its terminal or Task Manager.`);
+  } else if (await portOpen(m.port)) {
+    throw new Error(`What runs on port ${m.port} isn't the proxy this dashboard started, or it doesn't answer. Stop it from its own terminal.`);
   }
   rmSync(PROXY_STATE_PATH, { force: true });
   return proxyStatus(m.port);

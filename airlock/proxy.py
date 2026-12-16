@@ -132,8 +132,12 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                                    "mode": engine.cfg.raw.get("mode", "enforce"),
                                    "local_model": lm.model if lm else None,
                                    "fail_closed": bool(engine.cfg.fail_closed)}).encode()
-            elif self.path.startswith("/_airlock/"):  # asked by `airlock run`, never sent on
-                body = b'{"airlock": true}'
+            elif self.path.startswith("/_airlock/"):  # asked by `airlock run` and the dashboard, never sent on
+                out: dict = {"airlock": True}
+                if self.path == "/_airlock/check":
+                    # lets the dashboard stop the proxy it started and nothing else
+                    out |= {"pid": os.getpid(), "instance": os.environ.get("AIRLOCK_INSTANCE")}
+                body = json.dumps(out).encode()
             else:
                 body = None
             if body is not None:
