@@ -1,0 +1,239 @@
+import "server-only";
+
+import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+import { readSettings } from "./config";
+import {
+  HOME,
+  PROXY_LOG_PATH,
+  PROXY_STATE_PATH,
+  PROXY_TOKEN_PATH,
+  REPO_ROOT,
+  configArgs,
+  hasPackage,
+  python,
+  pythonEnv,
+} from "./paths";
+
+const run = promisify(execFile);
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A TCP connect only: whatever listens there may not be airlock. */
+export function portOpen(port: number, host = "127.0.0.1", timeout = 600): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = net.connect({ port, host });
+    const done = (v: boolean) => {
+      s.destroy();
+      resolve(v);
+    };
+    s.setTimeout(timeout, () => done(false));
+    s.once("connect", () => done(true));
+    s.once("error", () => done(false));
+  });
+}
+
+/**
+ * What the dashboard remembers about the proxy it started. There is no process id in it on
+ * purpose: once a proxy is gone, the system gives its id to some other program.
+ */
+type Managed = { instance: string; port: number; upstream: string; startedAt: number };
+
+function managed(): Managed | null {
+  try {
+    const m = JSON.parse(readFileSync(PROXY_STATE_PATH, "utf8")) as Managed;
+    return typeof m.instance === "string" && m.instance ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+function getJson(port: number, url: string, headers: Record<string, string> = {}): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const req = http.get({ host: "127.0.0.1", port, path: url, headers, agent: false, timeout: 2000 }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => {
+        text += d;
+        if (text.length > 10_000) req.destroy(); // not airlock
+      });
+      res.on("close", () => {
+        try {
+          const v = JSON.parse(text) as unknown;
+          resolve(v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+  });
+}
+
+/** The process id of the proxy we started, as told by that proxy itself, or null if it isn't there. */
+async function runningPid(m: Managed): Promise<number | null> {
+  // like `airlock run`: don't show the token to a program that isn't airlock
+  if ((await getJson(m.port, "/_airlock/hello"))?.airlock !== true) return null;
+  let token: string;
+  try {
+    token = readFileSync(PROXY_TOKEN_PATH, "utf8").trim();
+  } catch {
+    return null;
+  }
+  const r = await getJson(m.port, "/_airlock/check", { "x-airlock-token": token });
+  return r?.instance === m.instance && Number.isInteger(r.pid) && (r.pid as number) > 0 ? (r.pid as number) : null;
+}
+
+export async function proxyStatus(port = 8787) {
+  const m = managed();
+  const pid = m && (await runningPid(m));
+  const mine = pid ? m : null;
+  const p = mine?.port ?? port;
+  const up = mine ? true : await portOpen(p);
+  return {
+    up,
+    port: p,
+    managed: Boolean(mine),
+    upstream: mine?.upstream ?? null,
+    startedAt: mine?.startedAt ?? null,
+    pid: pid ?? null,
+    canStart: hasPackage(),
+  };
+}
+
+export async function startProxy(port: number, upstream: string) {
+  if (!hasPackage()) throw new Error(`No airlock package at ${REPO_ROOT}. Set AIRLOCK_ROOT.`);
+  if (await portOpen(port)) {
+    throw new Error(`Port ${port} is already in use. If another airlock is running there, stop it from its terminal.`);
+  }
+  mkdirSync(HOME, { recursive: true });
+  const log = openSync(PROXY_LOG_PATH, "a");
+  const py = python();
+  const state: Managed = { instance: randomUUID(), port, upstream, startedAt: Date.now() / 1000 };
+  const child = spawn(
+    py.cmd,
+    [...py.args, "-m", "airlock", ...configArgs(), "serve", "--port", String(port), "--upstream", upstream],
+    { cwd: REPO_ROOT, env: { ...pythonEnv(), AIRLOCK_INSTANCE: state.instance }, detached: true, stdio: ["ignore", log, log], windowsHide: true },
+  );
+  child.unref();
+  if (!child.pid) throw new Error(`Could not start ${py.cmd}. Is Python 3.10+ installed?`);
+  writeFileSync(PROXY_STATE_PATH, JSON.stringify(state));
+  // it first looks for .env files, which takes a while in big folders
+  for (let i = 0; i < 160; i++) {
+    if (await runningPid(state)) return proxyStatus(port);
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    await sleep(250);
+  }
+  throw new Error(`The proxy did not start. Last log lines:\n${proxyLog(8).join("\n")}`);
+}
+
+export async function stopProxy() {
+  const m = managed();
+  if (!m) throw new Error("This dashboard did not start the running proxy. Stop it from its own terminal.");
+  const pid = await runningPid(m);
+  if (pid) {
+    if (process.platform === "win32") {
+      await run("taskkill", ["/PID", String(pid), "/T", "/F"]).catch(() => undefined);
+    } else {
+      process.kill(pid, "SIGTERM");
+    }
+    for (let i = 0; i < 20 && (await portOpen(m.port)); i++) await sleep(100);
+    if (await portOpen(m.port)) throw new Error(`The proxy on port ${m.port} did not stop. Close it from its terminal or Task Manager.`);
+  } else if (await portOpen(m.port)) {
+    throw new Error(`What runs on port ${m.port} isn't the proxy this dashboard started, or it doesn't answer. Stop it from its own terminal.`);
+  }
+  rmSync(PROXY_STATE_PATH, { force: true });
+  return proxyStatus(m.port);
+}
+
+export function proxyLog(lines = 200): string[] {
+  if (!existsSync(PROXY_LOG_PATH)) return [];
+  const size = statSync(PROXY_LOG_PATH).size;
+  const text = readFileSync(PROXY_LOG_PATH, "utf8").slice(Math.max(0, size - 64_000));
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).filter(Boolean).slice(-lines);
+}
+
+// ------------------------------------------------------------------ Ollama
+function ollamaBase() {
+  const u = new URL(readSettings().settings.local_model.url);
+  return `${u.protocol}//${u.host}`;
+}
+
+async function ollama<T>(p: string, init?: RequestInit, timeout = 3000): Promise<T> {
+  const r = await fetch(ollamaBase() + p, { ...init, signal: AbortSignal.timeout(timeout) });
+  if (!r.ok) throw new Error(`Ollama ${p}: ${r.status} ${await r.text()}`);
+  return (await r.json()) as T;
+}
+
+export async function ollamaStatus() {
+  const model = readSettings().settings.local_model.model;
+  try {
+    const [tags, ps] = await Promise.all([
+      ollama<{ models: { name: string; size: number; details?: { parameter_size?: string } }[] }>("/api/tags"),
+      ollama<{ models: { name: string; size_vram?: number; expires_at?: string }[] }>("/api/ps"),
+    ]);
+    return {
+      up: true,
+      base: ollamaBase(),
+      model,
+      installed: tags.models.map((m) => ({ name: m.name, size: m.size, params: m.details?.parameter_size ?? null })),
+      hasModel: tags.models.some((m) => m.name === model || m.name === `${model}:latest`),
+      loaded: ps.models.map((m) => ({ name: m.name, expiresAt: m.expires_at ?? null })),
+      error: null as string | null,
+    };
+  } catch (e) {
+    return {
+      up: false,
+      base: ollamaBase(),
+      model,
+      installed: [],
+      hasModel: false,
+      loaded: [],
+      error: (e as Error).message,
+    };
+  }
+}
+
+/** keep_alive "30m" loads the model into memory; 0 unloads it. */
+export async function ollamaSetLoaded(model: string, load: boolean) {
+  await ollama("/api/generate", { method: "POST", body: JSON.stringify({ model, keep_alive: load ? "30m" : 0 }) }, 120_000);
+  return ollamaStatus();
+}
+
+// ------------------------------------------------------------------ ingest
+export async function ingest(identity: string, source: string, files: { name: string; text: string }[], llm: boolean) {
+  if (!hasPackage()) throw new Error(`No airlock package at ${REPO_ROOT}. Set AIRLOCK_ROOT.`);
+  const dir = mkdtempSync(path.join(os.tmpdir(), "airlock-ingest-"));
+  try {
+    const paths = files.map((f, i) => {
+      const safe = path.basename(f.name).replace(/[^\w.-]+/g, "_") || `note-${i}.txt`;
+      const p = path.join(dir, safe);
+      writeFileSync(p, f.text, "utf8");
+      return p;
+    });
+    const py = python();
+    const args = [...py.args, "-m", "airlock", ...configArgs(), "ingest", "--identity", identity, "--source", source];
+    if (llm) args.push("--llm");
+    const { stdout, stderr } = await run(py.cmd, [...args, ...paths], {
+      cwd: REPO_ROOT,
+      env: pythonEnv(),
+      timeout: 300_000,
+      windowsHide: true,
+    });
+    // temp paths mean nothing to the user: show the original names
+    let out = `${stdout}${stderr}`.replace(/\x1b\[[0-9;]*m/g, "");
+    paths.forEach((p, i) => (out = out.split(p).join(files[i]!.name)));
+    return out.trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

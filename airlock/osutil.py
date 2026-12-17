@@ -49,6 +49,20 @@ def path_within(child: str, parent: str) -> bool:
     return c == p or c.startswith(p.rstrip("/") + "/")
 
 
+def git_author() -> list[str]:
+    """The name and address git puts on your commits in every repo that doesn't set its own."""
+    out = []
+    for key in ("user.name", "user.email"):
+        try:
+            r = subprocess.run(["git", "config", "--global", "--get", key], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if r.returncode == 0 and r.stdout.strip():
+            out.append(r.stdout.strip())
+    return out
+
+
 def resolve_command(cmd: list[str]) -> list[str]:
     """On Windows `claude` is really claude.cmd or claude.exe: find the real file."""
     if not cmd:

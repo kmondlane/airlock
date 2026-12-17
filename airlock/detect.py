@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
+import os
 import math
 import re
 import threading
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Types whose real value must never be put back into a tool call the remote
 # model asked for (a prompt-injected model could otherwise exfiltrate them).
@@ -35,6 +38,8 @@ class Span:
 
 
 # ---------------------------------------------------------------- rules
+# Every rule runs over the whole conversation on each request, so a pattern must not start
+# with an open-ended run like [\w.]*: on long dotted text that takes minutes.
 _RULES: list[tuple[str, str, re.Pattern, int]] = []
 
 
@@ -42,22 +47,63 @@ def _rule(name: str, typ: str, pattern: str, group: int = 0, flags: int = 0) -> 
     _RULES.append((name, typ, re.compile(pattern, flags), group))
 
 
+# a private key, also one cut off before its END line (head, a Read limit), with or without
+# the Read tool's line numbers, quotes around each line, or "\\n" written out
+_PEM_SEP = r"(?:(?:\\r|\\n|\r?\n)(?:[ \t>|]*\d+(?:\t|→))?[ \t\"'+]*)"
+_PEM_BODY = r"[A-Za-z0-9+/=]{16,}"
+_PEM_END = r"-----END [A-Z ]*PRIVATE KEY-----"
+_PEM_TAIL = re.compile(rf"(?:^[ \t]*(?:\d+(?:\t|→))?|\\n|[\"'])(?:{_PEM_BODY}{_PEM_SEP}+)+(?:[A-Za-z0-9+/=]+{_PEM_SEP}+)?\Z", re.M)
+
 _rule("anthropic-key", "KEY", r"sk-ant-[A-Za-z0-9_\-]{20,}")
 _rule("openai-key", "KEY", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")
 _rule("stripe-key", "KEY", r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}")
 _rule("aws-access-key", "KEY", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
 _rule("github-token", "TOKEN", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")
+_rule("gitlab-token", "TOKEN", r"\bgl(?:pat|dt|rt|cbt|ptt|soat|ft)-[A-Za-z0-9_\-]{20,}")
+_rule("npm-token", "TOKEN", r"\bnpm_[A-Za-z0-9]{36,}")
+_rule("pypi-token", "TOKEN", r"\bpypi-[A-Za-z0-9_\-]{40,}")
+_rule("huggingface-token", "TOKEN", r"\bhf_[A-Za-z0-9]{30,}")
+_rule("webhook-secret", "SECRET", r"\bwhsec_[A-Za-z0-9+/=]{16,}")
+_rule("sendgrid-key", "KEY", r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")
+_rule("groq-key", "KEY", r"\bgsk_[A-Za-z0-9]{40,}")
+_rule("xai-key", "KEY", r"\bxai-[A-Za-z0-9]{40,}")
+_rule("google-oauth", "TOKEN", r"\b(?:GOCSPX-|ya29\.)[A-Za-z0-9_\-]{20,}")
+_rule("digitalocean-token", "TOKEN", r"\bdo[opr]_v1_[0-9a-f]{64}")
+_rule("shopify-token", "TOKEN", r"\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}")
+_rule("linear-key", "KEY", r"\blin_(?:api|oauth)_[A-Za-z0-9]{32,}")
+_rule("notion-token", "TOKEN", r"\bntn_[A-Za-z0-9]{40,}")
+_rule("databricks-token", "TOKEN", r"\bdapi[0-9a-f]{32}")
+_rule("supabase-token", "TOKEN", r"\bsbp_[0-9a-f]{40}")
+_rule("replicate-token", "TOKEN", r"\br8_[A-Za-z0-9]{37,}")
+_rule("telegram-token", "TOKEN", r"\b\d{8,10}:[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])")
+_rule("slack-webhook", "SECRET", r"\bhooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9/_\-]{20,})", 1)
+_rule("discord-webhook", "SECRET", r"\bdiscord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{40,})", 1)
+_rule("azure-key", "KEY", r"(?i)\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=([A-Za-z0-9+/=%]{16,})", 1)
+_rule("auth-header", "TOKEN",
+      r"(?i)\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|token)\s+([A-Za-z0-9+/=_.~\-]{8,})", 1)
+_rule("bearer", "TOKEN", r"\b[Bb]earer\s+(?=[A-Za-z0-9+/=_.~\-]*\d)([A-Za-z0-9+/=_.~\-]{20,})", 1)
 _rule("slack-token", "TOKEN", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")
 _rule("google-api-key", "KEY", r"\bAIza[0-9A-Za-z_\-]{35}")
 _rule("jwt", "TOKEN", r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")
 _rule("private-key", "KEY",
-      r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
-_rule("url-password", "PASSWORD", r"\b[a-z][a-z0-9+.\-]*://[^\s:/@]+:([^\s@/]{3,})@", 1, re.I)
+      rf"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?{_PEM_END}|"
+      rf"(?:{_PEM_SEP}+(?:(?:Proc-Type|DEK-Info)[^\r\n\\]*|{_PEM_BODY}))+(?:{_PEM_SEP}[A-Za-z0-9+/=]{{1,15}}(?=\s*\Z))?)")
+_rule("url-password", "PASSWORD", r"\b[a-z][a-z0-9+.\-]{0,20}://[^\s:/@]*:([^\s@/]{3,})@", 1, re.I)
+# https://<token>@host: a login with no password, as in Sentry DSNs and git remotes
+_rule("url-token", "KEY", r"\b[a-z][a-z0-9+.\-]{0,20}://(?=[^\s:/@]*\d)([^\s:/@]{10,})@", 1, re.I)
+_rule("curl-user", "PASSWORD", r"(?:^|\s)(?:-u|--user)[ =]*[\"']?[^\s:\"'/]+:(?!\d+\b)([^\s\"']{3,})", 1, re.M)
 _rule("assigned-secret", "SECRET",
-      r"(?i)\b[\w.\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
-      r"private[_\-]?key|client[_\-]?secret|auth)[\w.\-]*[\"']?\s*[:=]\s*[\"']?"
+      r"(?i)(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
+      r"private[_\-]?key|client[_\-]?secret|auth)[\w.\-]{0,80}[\"']?\s*[:=]\s*[\"']?"
       r"([^\s\"'`,;)}\]]{8,})", 1)
-_rule("email", "EMAIL", r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+# shorter than assigned-secret allows, so it must look like a password: see _looks_like_password
+_PASSWORD_WORD = r"(?:password|passwd|passphrase|passcode|pwd)"
+_rule("short-password", "PASSWORD",
+      rf"(?i){_PASSWORD_WORD}[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;)}}\]]{{4,7}})(?=[\s\"'`,;)}}\]]|$)", 1)
+_rule("said-password-quoted", "PASSWORD", rf"(?i)\b{_PASSWORD_WORD}\s+(?:is|was)\s*:?\s*([\"'`])([^\s\"'`]{{4,}})\1", 2)
+_rule("said-password", "PASSWORD",
+      rf"(?i)\b{_PASSWORD_WORD}\s+(?:is|was)\s*:?\s*([^\s\"'`]{{5,}}?)(?=[.,;:!?)]*(?:\s|$))", 1)
+_rule("email", "EMAIL", r"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _rule("phone", "PHONE",
       r"(?<![\w.])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w.])")
 _rule("ssn", "SSN", r"\b\d{3}-\d{2}-\d{4}\b")
@@ -93,12 +139,32 @@ def not_private(value: str) -> bool:
     return bool(NOT_PRIVATE.search(value))
 
 
+# who you are in git: Claude Code's git status ("Git user: alexdoe") and git log/show output
+_rule("git-user", "USER", r"^[ \t]*Git user:[ \t]*([^\r\n]+?)[ \t]*$", 1, re.M | re.I)
+_rule("git-author", "PERSON", r"^[ \t]*(?:Author|Commit|Committer|Signed-off-by|Co-authored-by):[ \t]*([^<\r\n]+?)[ \t]*<", 1, re.M | re.I)
+
 _NOT_SECRET_VALUES = re.compile(
     r"^(?:\$\{?[\w.]+\}?|process\.env.*|os\.environ.*|getenv.*|env\..*|true|false|null|none|"
     r"undefined|\[\[[A-Z]+_\d+\]\]|<[^>]*>|\*+|x+|\.+|your[_\-].*|changeme|example.*|"
     r"[a-z_]+\(.*|self\..*|this\..*|req\..*|args\..*|config\..*|settings\..*)$", re.I)
+# code that reads a value from somewhere else, not a value: response.data.token, hashlib.sha256(raw
+_WORDY = r"[A-Za-z_$]+\d{0,3}"
+_CODE_REF = re.compile(
+    rf"^(?:{_WORDY}(?:(?:\?\.|!?\.|::|->){_WORDY})+(?:[(\[!?<].*)?|"
+    r"[A-Za-z_$][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+\(.*)$")
+_ENV_STYLE = re.compile(r"(?:^|[^\w.\-])[A-Z][A-Z0-9_]*=$")
 _SKIP_USERS = {"public", "default", "default user", "all users", "shared", "runner", "user", "username", "me", "you", "name", "<user>", "$user"}
 _SKIP_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255", "255.255.255.0"}
+
+
+_NOT_PASSWORDS = re.compile(r"^(?:incorrect|required|wrong|invalid|weak|empty|null|undefined|string|expired|missing|"
+                            r"optional|hidden|sha-?\d+|md5|base64|utf-?8|argon2\w*|[a-z]+\d*(?:-[a-z]+)+)$", re.I)
+
+
+def _looks_like_password(value: str) -> bool:
+    """"hunter2" and "p4ss!", not a word, a type name, a path or code such as args[1]."""
+    return bool(re.search(r"[\d!@#%^&*+?~]", value)) and not re.search(r"[(\[{<$\\]|^[/~.]|%[sdr(]", value) \
+        and not _NOT_PASSWORDS.match(value)
 
 
 def _luhn(digits: str) -> bool:
@@ -121,6 +187,17 @@ def _entropy(s: str) -> float:
     return -sum(n / len(s) * math.log2(n / len(s)) for n in counts.values())
 
 
+def _is_code_ref(text: str, m: re.Match) -> bool:
+    """`token = response.data.token` names a secret but doesn't hold one.
+
+    Quoted values and shell style NAME=value lines are always taken as real values.
+    """
+    start = m.start(1)
+    if text[start - 1] in "\"'`" or _ENV_STYLE.search(text[m.start():start]):
+        return False
+    return bool(_CODE_REF.match(m.group(1)))
+
+
 _PLACEHOLDER = re.compile(r"\[\[[A-Z]+_\d+\]\]")
 
 
@@ -137,7 +214,16 @@ def rule_spans(text: str) -> list[Span]:
             if any(start < he and hs < end for hs, he in held):
                 continue
             if name == "assigned-secret":
-                if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5:
+                if _NOT_SECRET_VALUES.match(value) or _entropy(value) < 2.5 or _is_code_ref(text, m):
+                    continue
+            elif name in ("auth-header", "bearer", "url-token", "curl-user"):
+                if _NOT_SECRET_VALUES.match(value):
+                    continue
+            elif name in ("short-password", "said-password"):
+                if _NOT_SECRET_VALUES.match(value) or not _looks_like_password(value):
+                    continue
+            elif name == "said-password-quoted":
+                if _NOT_PASSWORDS.match(value):
                     continue
             elif name == "card":
                 digits = re.sub(r"\D", "", value)
@@ -147,16 +233,24 @@ def rule_spans(text: str) -> list[Span]:
                 parts = value.split(".")
                 if value in _SKIP_IPS or any(int(p) > 255 for p in parts):
                     continue
-            elif name in ("home-user", "home-user-win"):
+            elif name in ("home-user", "home-user-win", "git-user", "git-author"):
                 if value.lower() in _SKIP_USERS or value.startswith("[["):
+                    continue
+                # the trailer Claude Code puts on every commit isn't about a person
+                if name == "git-author" and text[end:end + 30].lstrip().startswith("<noreply@anthropic.com>"):
                     continue
             elif name == "person-name":
                 if not_private(value) or value.split()[-1].lower().strip(".") in _NOT_SURNAME:
                     continue
             elif name == "email":
-                if value.lower().startswith(("noreply@", "no-reply@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
+                if value.lower().startswith(("noreply@", "no-reply@", "git@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
                     continue
             out.append(Span(start, end, typ, value, name))
+    for m in re.finditer(_PEM_END, text):  # the rest of a key whose BEGIN line isn't in this text
+        lo = max(0, m.start() - 16000)
+        tail = _PEM_TAIL.search(text[lo:m.start()])
+        if tail:
+            out.append(Span(lo + tail.start(), m.end(), "KEY", text[lo + tail.start():m.end()], "private-key"))
     return out
 
 
@@ -198,6 +292,107 @@ def custom_spans(text: str, rules: list[tuple]) -> list[Span]:
     return out
 
 
+# ---------------------------------------------------------------- tables
+# A small local model reliably misses names in bare CSV rows, so tables get a rule:
+# every cell under a header that names people, companies or addresses is masked.
+_COLUMN_TYPES = {
+    "PERSON": {"name", "full_name", "fullname", "first_name", "firstname", "last_name", "lastname",
+               "surname", "given_name", "family_name", "display_name", "contact", "contact_name",
+               "owner", "assignee", "attendee", "attendees", "employee", "person", "people", "patient",
+               "manager", "speaker", "rep", "sales_rep", "account_owner", "customer_name", "client_name",
+               "user_name", "member", "recipient", "sender", "signer", "guest", "student", "candidate"},
+    "ORG": {"company", "company_name", "organization", "organisation", "org", "org_name", "client",
+            "customer", "account", "account_name", "employer", "vendor", "supplier", "partner", "firm"},
+    "ADDRESS": {"address", "street", "street_address", "address1", "address_1", "address_line_1",
+                "home_address", "mailing_address", "billing_address", "shipping_address"},
+}
+_COLUMN_TYPE = {h: t for t, hs in _COLUMN_TYPES.items() for h in hs}
+# Claude Code's Read tool numbers lines: "12\t..." or "    12→..."
+_LINE_NO = re.compile(r"^[ \t]*\d+(?:\t|→)")
+_MD_RULE = re.compile(r"^\|?[\s:|-]+\|?$")
+
+
+def _cells(line: str, delim: str) -> list[tuple[int, int]] | None:
+    """Cell spans of one delimited line (quotes respected, no escaped quotes)."""
+    if delim == "|":
+        body = line.strip()
+        if not (body.startswith("|") and body.count("|") >= 2):
+            return None
+        lead = line.index("|") + 1
+        end = line.rindex("|")
+        line_part = line[lead:end] if end > lead else line[lead:]
+        out, pos = [], lead
+        for part in line_part.split("|"):
+            a, b = pos, pos + len(part)
+            out.append((a, b))
+            pos = b + 1
+        return out
+    out, start, quoted = [], 0, False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            quoted = not quoted
+        elif ch == delim and not quoted:
+            out.append((start, i))
+            start = i + 1
+    out.append((start, len(line)))
+    return None if quoted else out
+
+
+def _norm_header(h: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", h.strip().strip('"').lower()).strip("_")
+
+
+def table_spans(text: str) -> list[Span]:
+    out: list[Span] = []
+    lines, pos = [], 0
+    for raw in text.splitlines(keepends=True):
+        content = raw.rstrip("\r\n")
+        m = _LINE_NO.match(content)
+        off = m.end() if m else 0
+        lines.append((pos + off, content[off:]))
+        pos += len(raw)
+    i = 0
+    while i < len(lines):
+        base, line = lines[i]
+        found = False
+        for delim in ("|", "\t", ",", ";"):
+            head = _cells(line, delim)
+            if not head or len(head) < 2:
+                continue
+            names = [_norm_header(line[a:b]) for a, b in head]
+            cols = {c: _COLUMN_TYPE[n] for c, n in enumerate(names) if n in _COLUMN_TYPE}
+            # a header row: names are words, and at least one names private data
+            if not cols or not all(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", n) for n in names if n):
+                continue
+            j, rows = i + 1, 0
+            while j < len(lines):
+                rbase, row = lines[j]
+                if delim == "|" and _MD_RULE.match(row.strip()) and "-" in row:
+                    j += 1
+                    continue
+                cells = _cells(row, delim)
+                if not cells or len(cells) != len(head):
+                    break
+                for c, typ in cols.items():
+                    a, b = cells[c]
+                    val = row[a:b]
+                    stripped = val.strip().strip('"').strip()
+                    if len(stripped) < 2 or _PLACEHOLDER.fullmatch(stripped) or not re.search(r"[A-Za-z]", stripped):
+                        continue
+                    if stripped.lower() in _STOP or stripped.lower() in {"n/a", "na", "none", "unknown", "tbd", "-"}:
+                        continue
+                    k = row.index(stripped, a)
+                    out.append(Span(rbase + k, rbase + k + len(stripped), typ, stripped, "table"))
+                rows += 1
+                j += 1
+            if rows:
+                i, found = j, True
+                break
+        if not found:
+            i += 1
+    return out
+
+
 def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -> list[Span]:
     """Exact matches of known values. literals: value -> (type, source, owner)."""
     out: list[Span] = []
@@ -212,8 +407,9 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
         i = hay.find(needle)
         while i != -1:
             j = i + len(needle)
-            # whole-word only for denylist terms
-            if source.startswith("deny") and (
+            # whole-word only for denylist terms, user names (user "dan" must not eat "dangerous")
+            # and short values seen before (password "cat42" must not eat "concat420")
+            if (source.startswith("deny") or typ == "USER" or (source == "vault" and len(value) < 8)) and (
                 (i > 0 and hay[i - 1].isalnum()) or (j < len(hay) and hay[j].isalnum())
             ):
                 i = hay.find(needle, i + 1)
@@ -223,15 +419,85 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
     return out
 
 
-def load_env_secrets(paths: list[Path]) -> dict[str, str]:
-    """Read values from .env style files. Returns value -> variable name."""
+_SECRET_NAME = re.compile(r"pass|pwd|secret|token|key|auth|cred|private|salt|seed|dsn|webhook|sign|cert|conn|"
+                          r"session|cookie|hash|jwt|otp|bearer|mnemonic|license", re.I)
+_WORD = r"(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)"
+# plain words ("postgres", "us-east-1", "info_level") and addresses on this machine without credentials
+_ORDINARY = re.compile(rf"^(?:{_WORD}(?:[-_. ]{_WORD})?(?:[-_.]?\d{{1,2}})?|"
+                       r"(?:https?://)?(?:localhost|127\.0\.0\.1)(?::\d+)?(?:/[a-z/]*)?)$")
+# default passwords of local services: in every tutorial, and also ordinary words in code
+_PUBLIC_DEFAULTS = {"postgres", "password", "mariadb", "mongodb", "rabbitmq", "minioadmin"}
+
+
+def env_value_type(value: str, name: str) -> str:
+    """SECRET, or ENV for an ordinary setting (DB_USER=postgres).
+
+    Both are masked on the way out. ENV values may be put back into file tools:
+    otherwise `import postgres` would reach the disk as a placeholder.
+    """
+    if value in _PUBLIC_DEFAULTS:
+        return "ENV"
+    if _SECRET_NAME.search(name) or len(value) > 24 and "://" not in value or not _ORDINARY.match(value):
+        return "SECRET"
+    return "ENV"
+
+
+# other people's code and build output: many folders, and their .env files aren't yours
+_SKIP_FOLDERS = {"node_modules", ".git", ".hg", ".svn", "venv", ".venv", "site-packages", "__pycache__", "target",
+                 "dist", "build", "out", "vendor", ".next", ".nuxt", ".turbo", ".cache", ".tox", ".gradle", ".terraform"}
+ENV_MAX_FOLDERS = 20_000
+ENV_MAX_SECONDS = 20.0  # a folder with every project in it took 8 seconds
+
+
+def _is_env_file(name: str) -> bool:
+    return (name.startswith(".env") or name.endswith(".env")) and not name.endswith((".example", ".sample", ".template"))
+
+
+def _env_files(root: Path, warn) -> list[Path]:
+    """Every .env file in a folder and its subfolders, the nearest ones first."""
+    if root.is_file():
+        return [root]
+    home = Path.home()
+    deep = root != home and root not in home.parents  # airlock started in ~ must not read the whole disk
+    out, level, seen, stop = [], [root], 0, time.monotonic() + ENV_MAX_SECONDS
+    while level:
+        below = []
+        for folder in level:
+            seen += 1
+            if seen > ENV_MAX_FOLDERS or time.monotonic() > stop:
+                warn(f"airlock: WARNING {root} is too big to search completely for .env files. "
+                     "Add the ones further down to env_paths.")
+                return out
+            try:
+                entries = sorted(os.scandir(folder), key=lambda e: e.name)
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if deep and e.name.lower() not in _SKIP_FOLDERS and not _is_junction(e):
+                            below.append(Path(e.path))
+                    elif _is_env_file(e.name):
+                        out.append(Path(e.path))
+                except OSError:
+                    continue
+        level = below
+    return out
+
+
+def _is_junction(e: os.DirEntry) -> bool:
+    # Windows junctions (pnpm uses them) can lead in circles; is_dir() above only knows symlinks
+    return bool(getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0))
+
+
+def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
+    """Read values from .env style files, in subfolders too. Returns value -> variable name.
+
+    A value used under several names keeps the one that marks it as a secret.
+    """
     found: dict[str, str] = {}
     for root in paths:
-        root = Path(root).expanduser()
-        files = [root] if root.is_file() else sorted(root.glob(".env*")) if root.is_dir() else []
-        for f in files:
-            if f.name.endswith((".example", ".sample", ".template")):
-                continue
+        for f in _env_files(Path(root).expanduser(), warn):
             try:
                 lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
             except OSError:
@@ -245,7 +511,8 @@ def load_env_secrets(paths: list[Path]) -> dict[str, str]:
                 v = v.strip().strip("\"'")
                 if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
                         and v.lower() not in {"localhost", "development", "production", "staging"}:
-                    found[v] = k
+                    if v not in found or env_value_type(v, k) == "SECRET":
+                        found[v] = k
     return found
 
 
@@ -274,7 +541,7 @@ _STOP = {"the", "and", "user", "admin", "test", "example", "true", "false", "nul
 
 
 def clean_model_items(raw, chunk: str) -> list[tuple[str, str]]:
-    """Keep only what the model listed that really occurs in the chunk and could be private."""
+    """Keep only what the model listed that occurs in the chunk (copied exactly or loosely) and could be private."""
     items: list[tuple[str, str]] = []
     for it in raw if isinstance(raw, list) else []:
         if not isinstance(it, dict):
@@ -282,12 +549,63 @@ def clean_model_items(raw, chunk: str) -> list[tuple[str, str]]:
         t, typ = str(it.get("text", "")).strip(), str(it.get("type", "OTHER")).upper()
         if typ not in _LLM_TYPES:
             typ = "OTHER"
-        if len(t) < 3 or t.lower() in _STOP or t not in chunk or t.startswith("[[") or not_private(t):
+        if len(t) < 3 or t.lower() in _STOP or t.startswith("[[") or not_private(t):
             continue
-        if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in t):
-            continue
-        items.append((t, typ))
+        # a value the model copied loosely is still masked as it appears in the text
+        for real in [t] if t in chunk else _find_loosely(t, chunk):
+            if typ in {"PERSON", "ORG"} and not any(c.isupper() for c in real):
+                continue
+            if not_private(real):
+                continue
+            items.append((real, typ))
     return items
+
+
+# sent to the server so it can only answer in this shape, and checked again on arrival
+_REPLY_FORMAT = {"type": "json_schema", "json_schema": {"name": "private_details", "strict": True, "schema": {
+    "type": "object", "additionalProperties": False, "required": ["private", "unsure"],
+    "properties": {
+        "private": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["text", "type"],
+            "properties": {"text": {"type": "string"}, "type": {"type": "string", "enum": sorted(_LLM_TYPES)}}}},
+        "unsure": {"type": "boolean"}}}}}
+
+
+def open_model(req: urllib.request.Request, timeout: float):
+    """urlopen for the local model. These requests hold unmasked text.
+
+    urllib sends even 127.0.0.1 through HTTP_PROXY or the Windows system proxy, so a
+    model on this machine is always called directly.
+    """
+    local = urlparse(req.full_url).hostname in ("127.0.0.1", "localhost", "::1")
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
+    return opener.open(req, timeout=timeout)
+
+
+def _find_loosely(said: str, text: str) -> list[str]:
+    """What the model meant when its answer isn't an exact copy of the text.
+
+    First the same words with other case, spacing or punctuation; failing that, each
+    name or number in the answer that does occur. Nothing found: the model made it up.
+    """
+    held = [m.span() for m in _PLACEHOLDER.finditer(text)]
+
+    def hits(pattern: str, flags: int = 0) -> list[str]:
+        return [m.group(0) for m in re.finditer(pattern, text, flags)
+                if not any(m.start() < b and a < m.end() for a, b in held)]
+
+    words = re.findall(r"[^\W_]+", said)
+    if not words:
+        return []
+    same = hits(r"(?<![^\W_])" + r"[\W_]{1,4}".join(map(re.escape, words)) + r"(?![^\W_])", re.I)
+    if same:
+        return same
+    out = []
+    for w in words:
+        if len(w) >= 3 and w.lower() not in _STOP and (w[0].isupper() or w.isdigit()):
+            edge = r"\d" if w.isdigit() else r"[^\W_]"
+            out += hits(rf"(?<!{edge}){re.escape(w)}(?!{edge})")
+    return out
 
 
 class LocalModel:
@@ -311,7 +629,8 @@ class LocalModel:
                     cur = ""
                 chunks.append(line[: self.chunk_chars])
                 line = line[self.chunk_chars:]
-            if len(cur) + len(line) > self.chunk_chars:
+            # names in commits were missed every time when the git status around them was in the same chunk
+            if len(cur) + len(line) > self.chunk_chars or (cur and line.startswith("Recent commits:")):
                 chunks.append(cur)
                 cur = ""
             cur += line
@@ -328,7 +647,8 @@ class LocalModel:
         body = json.dumps({
             "model": self.model,
             "temperature": 0,
-            "response_format": {"type": "json_object"},
+            "max_tokens": 2048,  # a model stuck in a loop ends as a malformed reply, not a timeout
+            "response_format": _REPLY_FORMAT,
             "messages": [
                 {"role": "system", "content": _LLM_PROMPT},
                 {"role": "user", "content": "TEXT:\n" + chunk},
@@ -336,14 +656,17 @@ class LocalModel:
         }).encode()
         req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with open_model(req, self.timeout) as r:
                 payload = json.loads(r.read())
             content = payload["choices"][0]["message"]["content"]
             data = json.loads(content)
         except Exception as e:  # fail closed: caller decides
             raise LocalModelError(f"local model failed: {type(e).__name__}: {e}") from e
         self.calls += 1
-        if not isinstance(data, dict) or not isinstance(data.get("private", []), list):
+        # anything but the exact shape is a refusal: "no private details" must be said, not assumed
+        if not isinstance(data, dict) or not isinstance(data.get("private"), list) \
+                or not isinstance(data.get("unsure"), bool) \
+                or not all(isinstance(it, dict) and isinstance(it.get("text"), str) for it in data["private"]):
             raise LocalModelError("local model returned an unexpected shape")
         # "unsure" no longer fails the request by itself: small models say it about plain text.
         # The engine decides what to do with it (config on_model_unsure).

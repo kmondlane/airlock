@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from airlock import config as cfgmod, detect, engine, osutil  # noqa: E402
+from airlock import config as cfgmod, detect, engine, osutil, proxy  # noqa: E402
 from airlock.ledger import Ledger  # noqa: E402
 
 
@@ -95,19 +95,24 @@ class Launch(unittest.TestCase):
 
     def test_run_command_end_to_end(self):
         # the real `airlock run` path: proxy env is set, the child's exit code comes back
-        import socket
-        srv = socket.socket()
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
-        port = srv.getsockname()[1]
+        import threading
+        from http.server import ThreadingHTTPServer
+        home = Path(tempfile.mkdtemp())
+        cfg = cfgmod.Config(raw=dict(cfgmod.DEFAULT_CONFIG), identities={"personal": cfgmod.Identity("personal")})
+        eng = engine.Engine(cfg, home, None, log=lambda m: None)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), proxy.make_handler(
+            eng, "http://127.0.0.1:9", None, cfgmod.proxy_token(home)))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_port
         try:
-            env = dict(os.environ, PYTHONPATH=str(ROOT), AIRLOCK_HOME=tempfile.mkdtemp())
+            env = dict(os.environ, PYTHONPATH=str(ROOT), AIRLOCK_HOME=str(home))
             code = "import os, sys; print(os.environ.get('ANTHROPIC_BASE_URL'), sys.argv[1]); sys.exit(5)"
             p = subprocess.run([sys.executable, "-m", "airlock", "run", "--port", str(port), "--",
                                 sys.executable, "-c", code, "a b c"],
                                cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
         finally:
-            srv.close()
+            srv.shutdown()
+            srv.server_close()
         self.assertEqual(p.returncode, 5, p.stderr)
         self.assertIn(f"http://127.0.0.1:{port} a b c", p.stdout)
 

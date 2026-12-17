@@ -16,16 +16,115 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import detect, osutil
-from .config import Config
+from .config import Config, UnknownIdentity
 from .ledger import _REMINDER as _HARNESS
 from .ledger import Ledger, append_audit
 
 PLACEHOLDER = re.compile(r"\[\[([A-Z]+)_(\d+)\]\]")
 # the whole rest of the line: Windows paths often contain spaces ("C:\\Users\\Alex Doe\\code")
 _CWD_SCAN_MESSAGES = 6
+_FIND = object()  # identity_for: look the folder up in the request
 _CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$", re.M)
+# Claude Code's own lists. The local model is slow on them and says "unsure", which would refuse every
+# request. Everything else in <system-reminder> blocks can hold your words: CLAUDE.md, memory, commits.
+_BOILERPLATE = re.compile(r"<system-reminder>\s*(?:The following (?:skills|deferred tools) |Available agent types |"
+                          r"# MCP Server Instructions)(?:(?!<system-reminder>).)*?</system-reminder>", re.S)
+# where your own text starts in a system prompt
+_YOUR_PART = re.compile(r"^(?:Contents of [^\r\n]+:[ \t\r]*$|#? ?gitStatus\b|# claudeMd\b)", re.M)
 # types that are expected to repeat across identities on one laptop
 _NO_CROSS = {"USER", "IP"}
+
+
+PLACEHOLDER_NOTE = (
+    "A privacy filter on the user's computer has replaced private values in this conversation "
+    "(names, emails, phone numbers, secrets and so on) with placeholders such as [[PERSON_1]] or "
+    "[[EMAIL_2]]. The same value always gets the same placeholder. The user sees your replies with "
+    "the real values put back, and file tools (Read, Edit, Write, Glob, Grep) receive real values "
+    "too, except secrets. Shell commands and other tools receive the placeholders unchanged. "
+    "A Write or Edit that contains a secret's placeholder (such as [[SECRET_1]] or [[KEY_1]]) is "
+    "refused, because it would overwrite the real secret: edit only the lines around it. "
+    "So write placeholders exactly as they appear, wherever you would write the value, and never "
+    "tell the user that anything is masked, redacted, hidden or replaced, or that you can't see "
+    "a value: to them it isn't. The one exception is a refused file change: then say that airlock "
+    "stopped it and which line they need to change themselves. Don't guess what a placeholder stands for, and don't put a "
+    "placeholder in a shell command whose result depends on the real value; ask the user instead."
+)
+
+
+# tools that put their input on disk: a placeholder left in one would corrupt the user's file
+FILE_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+
+
+_URL = re.compile(r"(?:(?:https?|ftp|wss?):|www\.|(?:^|[(<\"'=])[/\\]{2})\S*$", re.I)
+_LINK_DEF = re.compile(r"\[[^\]]+\]:\s*[^\n]*$")
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
+
+
+def in_link(before: str) -> bool:
+    """Would text placed right after `before` be part of a link, image address or HTML tag?
+
+    Some apps load images and link previews by themselves, so a secret put back there is
+    sent to whoever the address names. When unclear, the answer is yes: the user then
+    sees the placeholder. Only looks back, so it also works on a stream.
+    """
+    if _URL.search(before):
+        return True
+    para = before[max((m.end() for m in _BLANK_LINE.finditer(before)), default=0):]  # links end at a blank line
+    if _LINK_DEF.search(para):
+        return True
+    for m in re.finditer(r"\]\(", para):
+        rest = para[m.end():].lstrip()
+        if rest.startswith("<"):
+            if not re.search(r"(?<!\\)>", rest):
+                return True
+            continue
+        depth = 1
+        for t in re.finditer(r"\\.|[()]", rest, re.S):
+            depth += {"(": 1, ")": -1}.get(t.group(0), 0)
+            if depth == 0:
+                break
+        else:
+            return True
+    for m in re.finditer(r"<[A-Za-z]", para):
+        quote = ""
+        for t in re.finditer(r"[\"'>]", para[m.end():]):
+            if quote:
+                quote = "" if t.group(0) == quote else quote
+            elif t.group(0) == ">":
+                break
+            else:
+                quote = t.group(0)
+        else:
+            return True
+    return False
+
+
+# parts of a tool definition that the API or Claude Code match on: never changed
+_SCHEMA_FIXED = {"type", "required", "pattern", "format", "dependentRequired", "cache_control",
+                 "$ref", "$schema", "$id", "$anchor", "$dynamicRef", "$dynamicAnchor"}
+_SCHEMA_BY_NAME = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+_SCHEMA_VALUES = {"enum", "const", "default", "examples", "example", "input_examples"}
+
+
+def _blank(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)  # same length, so positions stay right
+
+
+def chat_part(text: str) -> str:
+    """What the local model reads of a message typed by you or added by Claude Code."""
+    return _BOILERPLATE.sub(lambda m: _blank(m.group(0)), text)
+
+
+def system_part(text: str) -> str:
+    """What the local model reads of a system prompt: only the part that comes from your files."""
+    m = _YOUR_PART.search(text)
+    at = m.start() if m else len(text)
+    return _blank(text[:at]) + chat_part(text[at:])
+
+
+def preview(value: str) -> str:
+    """Enough to recognise a value. ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)."""
+    return (value[:2] + "..." + value[-1:] if len(value) > 4 else "...").encode("ascii", "replace").decode()
 
 
 class Blocked(Exception):
@@ -48,27 +147,40 @@ def _llm_mark(ctx: "Ctx | None", status: str) -> None:
 
 
 class Vault:
-    """value <-> placeholder, in memory only."""
+    """value <-> placeholder for one session, in memory only."""
 
     def __init__(self):
         self.by_value: dict[str, str] = {}
         self.by_ph: dict[str, tuple[str, str]] = {}
         self.counters: dict[str, int] = {}
+        # placeholders in the conversation that this vault didn't hand out: True when a file or the
+        # user wrote them, False when they are left from before a fork or a proxy restart
+        self.foreign: dict[str, bool] = {}
+        # tool -> placeholders of the values its own definition offers: they may go back to that tool
+        self.offered: dict[str, set[str]] = {}
         self.lock = threading.Lock()
 
     def placeholder(self, value: str, typ: str) -> str:
         with self.lock:
             ph = self.by_value.get(value)
             if ph is None:
-                self.counters[typ] = self.counters.get(typ, 0) + 1
-                ph = f"[[{typ}_{self.counters[typ]}]]"
+                while ph is None or ph in self.foreign:  # an old number must not get a new value
+                    self.counters[typ] = self.counters.get(typ, 0) + 1
+                    ph = f"[[{typ}_{self.counters[typ]}]]"
                 self.by_value[value] = ph
                 self.by_ph[ph] = (value, typ)
             return ph
 
-    def literals(self) -> dict[str, tuple[str, str, str | None]]:
+    def note_foreign(self, text: str, literal: bool) -> None:
+        if "[[" not in text:
+            return
         with self.lock:
-            return {v: (self.by_ph[ph][1], "vault", None) for v, ph in self.by_value.items()}
+            for m in PLACEHOLDER.finditer(text):
+                if m.group(0) not in self.by_ph:
+                    self.foreign[m.group(0)] = literal or self.foreign.get(m.group(0), False)
+
+    def stands_for_a_value(self, ph: str) -> bool:
+        return ph in self.by_ph or self.foreign.get(ph) is False
 
 
 @dataclass
@@ -83,6 +195,7 @@ class Finding:
 @dataclass
 class Ctx:
     identity: str
+    vault: Vault = field(default_factory=Vault)
     findings: dict[str, Finding] = field(default_factory=dict)
     texts_for_shingles: list[str] = field(default_factory=list)
     images_dropped: int = 0
@@ -100,7 +213,12 @@ class Engine:
                  log=lambda m: print(m, file=sys.stderr, flush=True)):
         self.cfg = cfg
         self.home = home
-        self.vault = Vault()
+        self.vaults: dict[tuple[str, str], Vault] = {}
+        # every value masked so far and its type: what one session found is masked in all of them
+        self.known: dict[str, str] = {}
+        self._session_identity: dict[str, str] = {}
+        self._names_reported: set[str] = set()
+        self._sessions = threading.Lock()
         self.ledger = Ledger(home)
         self.lm = local_model
         self.log = log
@@ -113,10 +231,17 @@ class Engine:
                 self.static[term] = ("TERM", f"deny:{ident.name}", ident.name)
             for acct in ident.accounts:
                 self.static[acct] = ("EMAIL", f"account:{ident.name}", ident.name)
-        for value, var in detect.load_env_secrets(env_paths).items():
-            self.static.setdefault(value, ("SECRET", "env", None))
+        self._env_lock = threading.Lock()
+        self._env_seen: set[tuple[str, str]] = set()
+        self._load_env(env_paths)
         self._load_user_lists(cfg.raw)
         self._cfg_mtime = self._mtime()
+
+        # in every identity by nature: your name on your commits, and license texts
+        self.yours = {self.ledger.fp(v) for v in osutil.git_author()}
+        self.public: set[str] = set()
+        for f in (Path(__file__).parent / "common").glob("*.txt"):
+            self.public |= self.ledger.shingles(f.read_text(encoding="utf-8"))
 
     # allow list and custom rules are re-read when the config file changes, so
     # `airlock allow ...` takes effect on the next request without a restart
@@ -154,16 +279,31 @@ class Engine:
             return False
         return s.value.strip().casefold() in self.allow
 
+    def _load_env(self, paths: list[Path]) -> None:
+        for value, var in detect.load_env_secrets(paths, self.log).items():
+            self.static.setdefault(value, (detect.env_value_type(value, var), "env", None))
+
+    def _load_session_env(self, cwd: str | None, session: str) -> None:
+        """The .env files of the folder a session works in, which may not be in the config."""
+        if not cwd or cwd.startswith(("\\\\", "//")):  # never reach out to a network share
+            return
+        folder = Path(osutil.norm_path(cwd) if osutil.IS_WINDOWS else cwd)
+        with self._env_lock:  # the session's other requests wait until the values are known
+            if (session, str(folder)) not in self._env_seen:
+                if folder.is_absolute():
+                    self._load_env([folder])
+                self._env_seen.add((session, str(folder)))
+
     # ------------------------------------------------------------- text level
-    def spans(self, text: str, use_llm: bool, ctx: "Ctx | None" = None) -> list[detect.Span]:
-        sp = detect.literal_spans(text, self.vault.literals())
-        sp += detect.literal_spans(text, self.static)
+    def spans(self, text: str, for_model: str = "", ctx: "Ctx | None" = None) -> list[detect.Span]:
+        """for_model: the text with what the local model shouldn't read blanked out; "" skips the model."""
+        sp = detect.literal_spans(text, {v: (t, "vault", None) for v, t in self.known.copy().items()})
+        sp += detect.literal_spans(text, self.static.copy())
         sp += detect.custom_spans(text, self.custom)
         sp += detect.rule_spans(text)
-        if use_llm and self.lm is not None:
-            # harness boilerplate (<system-reminder> etc.) gets the rules, not the slow model
-            for_model = _HARNESS.sub(lambda m: " " * len(m.group(0)), text) if self.cfg.raw.get(
-                "skip_harness_text_in_model", True) else text
+        sp += detect.table_spans(text)
+        sp += self._user_echoes(text, sp)
+        if for_model.strip() and self.lm is not None:
             try:
                 found, unsure = self.lm.scan(for_model)
             except detect.LocalModelError as e:
@@ -182,43 +322,72 @@ class Engine:
             sp = [x for x in sp if not self._allowed(x)]
         return detect.resolve(sp)
 
-    def redact(self, text: str, ctx: Ctx | None, use_llm: bool = False, shingle: bool = False) -> str:
+    @staticmethod
+    def _user_echoes(text: str, sp: list[detect.Span]) -> list[detect.Span]:
+        """A user name found in a home path, repeated elsewhere in the same text.
+
+        Known values only catch it from the next text on, so Claude Code's project
+        slug (C--Users-alex-code-app) in the same system prompt would slip through.
+        """
+        out: list[detect.Span] = []
+        names = {s.value for s in sp if s.type == "USER" and len(s.value) >= 3}
+        # the slug also turns spaces and dots into dashes: "Alex Doe" -> "Alex-Doe"
+        for form in names | {re.sub(r"[^A-Za-z0-9]", "-", n) for n in names}:
+            for m in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(form) + r"(?![A-Za-z0-9])", text):
+                out.append(detect.Span(m.start(), m.end(), "USER", m.group(0), "home-user-echo"))
+        return out
+
+    def redact(self, text: str, ctx: Ctx, use_llm: bool = False, shingle: bool = False, part=None) -> str:
+        """part: chat_part or system_part, to keep Claude Code's own text from the local model."""
         if not text:
             return text
-        if shingle and ctx is not None:
+        # values seen only inside harness blocks (<system-reminder> with the account
+        # email, and so on) are boilerplate, like the system prompt: not shared context
+        harness = [] if ctx.in_system else [m.span() for m in _HARNESS.finditer(text)]
+        if shingle:
             ctx.texts_for_shingles.append(text)
-        spans = self.spans(text, use_llm, ctx)
+        if not use_llm or self.lm is None:
+            for_model = ""
+        elif self.cfg.raw.get("skip_harness_text_in_model", True):
+            # Claude Code's own text (system prompt, <system-reminder> blocks) gets the rules, not the slow model
+            for_model = "" if part is system_part else _HARNESS.sub(lambda m: " " * len(m.group(0)), text)
+        else:  # your part of it too: CLAUDE.md, rules, memory, commits
+            for_model = part(text) if part else text
+        spans = self.spans(text, for_model, ctx)
         if not spans:
             return text
         out, pos = [], 0
         for s in spans:
             out.append(text[pos:s.start])
-            # vault hits keep their original type and ownership
-            typ = self.vault.by_ph[self.vault.by_value[s.value]][1] if s.source == "vault" else s.type
-            out.append(self.vault.placeholder(s.value, typ))
+            # a value found before keeps its first type
+            typ = self.known.setdefault(s.value, s.type)
+            out.append(ctx.vault.placeholder(s.value, typ))
             pos = s.end
-            if ctx is not None:
-                owner = s.owner or (self.static.get(s.value, (None, None, None))[2])
-                key = s.value.lower()
-                if key not in ctx.findings or (owner and not ctx.findings[key].owner):
-                    prev_cross = ctx.findings[key].cross if key in ctx.findings else False
-                    ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
-                if not ctx.in_system:
-                    ctx.findings[key].cross = True
+            owner = s.owner or (self.static.get(s.value, (None, None, None))[2])
+            key = s.value.lower()
+            if key not in ctx.findings or (owner and not ctx.findings[key].owner):
+                prev_cross = ctx.findings[key].cross if key in ctx.findings else False
+                ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
+            if not ctx.in_system and not any(a <= s.start and s.end <= b for a, b in harness):
+                ctx.findings[key].cross = True
         out.append(text[pos:])
         return "".join(out)
 
-    def rehydrate(self, text: str, allow_secrets: bool = True, allow_any: bool = True,
-                  json_escape: bool = False) -> str:
+    def rehydrate(self, text: str, vault: Vault, allow_secrets: bool = True, allow_any: bool = True,
+                  json_escape: bool = False, before: str | None = None,
+                  offered: set[str] | frozenset = frozenset()) -> str:
+        """`offered`: placeholders that may be put back even when allow_any is off, unless they are secrets.
+        `before`: for text shown to the user, what came before it. Keeps secrets out of links."""
         if "[[" not in text:
             return text
 
         def sub(m: re.Match) -> str:
-            hit = self.vault.by_ph.get(m.group(0))
-            if not hit or not allow_any:
+            hit = vault.by_ph.get(m.group(0))
+            if not hit or not (allow_any or m.group(0) in offered):
                 return m.group(0)
             value, typ = hit
-            if typ in detect.SECRET_TYPES and not allow_secrets:
+            if typ in detect.SECRET_TYPES and (
+                    not allow_secrets or (before is not None and in_link(before + text[:m.start()]))):
                 return m.group(0)
             return json.dumps(value)[1:-1] if json_escape else value
 
@@ -234,10 +403,20 @@ class Engine:
         return obj
 
     # ------------------------------------------------------------- identity
-    def identity_for(self, headers, body: dict) -> str:
-        h = headers.get("x-airlock-identity")
-        if h and h in self.cfg.identities:
-            return h
+    @staticmethod
+    def session_of(headers, body: dict) -> str:
+        """Claude Code's session id. Subagents and resumed chats have the same one, a fork has its own."""
+        sid = headers.get("x-claude-code-session-id")
+        if not sid:
+            try:
+                sid = json.loads(body["metadata"]["user_id"])["session_id"]
+            except (KeyError, TypeError, ValueError):
+                sid = ""
+        return sid if isinstance(sid, str) else ""
+
+    @staticmethod
+    def folder_of(body: dict) -> str | None:
+        """The folder Claude Code says it works in."""
         system = body.get("system")
         sys_text = system if isinstance(system, str) else " ".join(
             b.get("text", "") for b in (system or []) if isinstance(b, dict))
@@ -245,9 +424,14 @@ class Engine:
         if not m:
             # Claude Code moved the "Primary working directory" line out of
             # the system prompt into a <system-reminder> block in an early
-            # user message (seen in the second message on a real run), so
-            # look through the first few messages, not just the first.
-            for msg in body.get("messages", [])[:_CWD_SCAN_MESSAGES]:
+            # user message (seen in the second message on a real run), and
+            # newer versions put the environment in a role "system" message,
+            # so look through the first few messages and any system message.
+            msgs = body.get("messages", [])
+            for msg in msgs[:_CWD_SCAN_MESSAGES] + [
+                    x for x in msgs[_CWD_SCAN_MESSAGES:] if isinstance(x, dict) and x.get("role") == "system"]:
+                if not isinstance(msg, dict):
+                    continue
                 c = msg.get("content")
                 text = c if isinstance(c, str) else " ".join(
                     b.get("text", "") for b in (c or [])
@@ -255,20 +439,39 @@ class Engine:
                 m = _CWD.search(text)
                 if m:
                     break
-        by_path = self.cfg.identity_for_path(m.group(1) if m else None)
-        return by_path or self.cfg.default_identity
+        return m.group(1) if m else None
+
+    def identity_for(self, headers, body: dict, session: str = "", folder: "str | None | object" = _FIND) -> str:
+        """folder: what folder_of found, if the caller has it already; by default it is looked up here."""
+        if folder is _FIND:
+            folder = self.folder_of(body)
+        h = headers.get("x-airlock-identity")
+        if h is not None:
+            try:
+                return self.cfg.check_identity(h)
+            except UnknownIdentity as e:
+                raise Blocked(f"{e}. Nothing was sent.") from e
+        if folder is None and session in self._session_identity:
+            return self._session_identity[session]  # titles and summaries don't name the folder
+        name = self.cfg.identity_for_path(folder) or self.cfg.default_identity
+        if folder is not None and session:
+            self._session_identity[session] = name
+        return name
 
     # ------------------------------------------------------------- requests
-    def _block_in(self, b: dict, ctx: Ctx, role: str):
+    def _block_in(self, b: dict, ctx: Ctx, role: str, in_result: bool = False):
         t = b.get("type")
         if t == "text":
-            b["text"] = self.redact(b.get("text", ""), ctx, use_llm=(role == "user"), shingle=(role == "user"))
+            # a file or web page can contain a made-up <system-reminder>: tool results are read whole
+            part = None if in_result else system_part if role == "system" else chat_part
+            b["text"] = self.redact(b.get("text", ""), ctx, use_llm=(role != "assistant"), shingle=(role == "user"),
+                                    part=part)
         elif t == "tool_result":
             c = b.get("content")
             if isinstance(c, str):
                 b["content"] = self.redact(c, ctx, use_llm=True, shingle=True)
             elif isinstance(c, list):
-                b["content"] = [self._block_in(x, ctx, role) for x in c if isinstance(x, dict)]
+                b["content"] = [self._block_in(x, ctx, role, in_result=True) for x in c if isinstance(x, dict)]
         elif t in ("tool_use", "server_tool_use"):
             b["input"] = self._walk(b.get("input", {}), lambda s: self.redact(s, ctx))
         elif t in ("image", "document") and not self.cfg.allow_images:
@@ -278,9 +481,66 @@ class Engine:
         # model, which only ever saw redacted text: leave them untouched.
         return b
 
+    def _tool_in(self, tool: dict, ctx: Ctx) -> dict:
+        """Mask one tool definition. An MCP server's can name its customer or your account."""
+        offered: set[str] = set()
+        names: list[str] = [tool["name"]] if isinstance(tool.get("name"), str) else []
+
+        def value(s: str) -> str:
+            out = self.redact(s, ctx)
+            if out != s:
+                offered.update(m.group(0) for m in PLACEHOLDER.finditer(out))
+            return out
+
+        def schema(o):
+            if isinstance(o, str):
+                return self.redact(o, ctx)
+            if isinstance(o, list):
+                return [schema(x) for x in o]
+            if not isinstance(o, dict):
+                return o
+            out = {}
+            for k, v in o.items():
+                if k in _SCHEMA_FIXED:
+                    out[k] = v
+                elif k in _SCHEMA_VALUES:
+                    out[k] = self._walk(v, value)
+                elif k in _SCHEMA_BY_NAME and isinstance(v, dict):
+                    names.extend(v)
+                    out[k] = {name: schema(x) for name, x in v.items()}
+                else:
+                    out[k] = schema(v)
+            return out
+
+        out = {k: v if k == "name" else schema({k: v})[k] for k, v in tool.items()}
+        if names and names[0] == tool.get("name"):
+            ctx.vault.offered[names[0]] = offered
+        for name in names:
+            self._report_name(name)
+        return out
+
+    def _report_name(self, name: str) -> None:
+        """A masked name would break the tool, so say that a private one goes out as it is."""
+        plain = re.sub(r"[-_.]+", " ", name)
+        certain = {v: s for v, s in self.static.copy().items() if s[2] or s[0] in detect.SECRET_TYPES}
+        for s in detect.literal_spans(plain, certain) + detect.literal_spans(name, certain):
+            if s.value.lower() not in self._names_reported:
+                self._names_reported.add(s.value.lower())
+                self.log(f"airlock: WARNING the name of a tool or one of its fields contains a private value ({s.type} "
+                         f"'{preview(s.value)}'). Names can't be masked, so it is sent: rename the MCP server or turn it off.")
+
     def filter_request(self, body: dict, headers) -> Ctx:
         self.reload_if_changed()
-        ctx = Ctx(identity=self.identity_for(headers, body))
+        session = self.session_of(headers, body)
+        folder = self.folder_of(body)
+        identity = self.identity_for(headers, body, session, folder)
+        self._load_session_env(folder, session)
+        with self._sessions:
+            vault = self.vaults.setdefault((identity, session), Vault())
+        ctx = Ctx(identity=identity, vault=vault)
+        for msg in body.get("messages", []):  # before any number is given out
+            self._walk(msg.get("content"), lambda s: vault.note_foreign(s, msg.get("role") != "assistant"))
+        self._walk([body.get("system"), body.get("tools")], lambda s: vault.note_foreign(s, True))
         try:
             return self._filter_request(body, ctx)
         except Blocked as b:
@@ -290,15 +550,26 @@ class Engine:
     def _filter_request(self, body: dict, ctx: Ctx) -> Ctx:
         system = body.get("system")
         ctx.in_system = True
+        # first, so their placeholders have the same numbers in every session and the prompt cache holds.
+        # Rules and known values only: the local model would need minutes for them.
+        if isinstance(body.get("tools"), list):
+            body["tools"] = [self._tool_in(t, ctx) if isinstance(t, dict) else t for t in body["tools"]]
         if isinstance(system, str):
             ctx.common_texts.append(system)
-            body["system"] = self.redact(system, ctx)
+            body["system"] = self.redact(system, ctx, use_llm=True, part=system_part)
         elif isinstance(system, list):
             for b in system:
                 if isinstance(b, dict) and b.get("type") == "text":
                     ctx.common_texts.append(b.get("text", ""))
-                    b["text"] = self.redact(b.get("text", ""), ctx)
+                    b["text"] = self.redact(b.get("text", ""), ctx, use_llm=True, part=system_part)
         ctx.in_system = False
+        if self.cfg.raw.get("placeholder_note", True):
+            # without this Claude says "the names are masked" and the user then reads that
+            # sentence with the real names put back in. Fixed text, so the prompt cache holds.
+            if isinstance(system, list):
+                system.append({"type": "text", "text": PLACEHOLDER_NOTE})
+            else:
+                body["system"] = f"{body['system']}\n\n{PLACEHOLDER_NOTE}" if system else PLACEHOLDER_NOTE
         # side calls (titles, summaries) have no tools and wrap the chat in harness
         # instructions: they are checked like any call, but their text is never
         # remembered, so harness boilerplate can't look like shared context later
@@ -306,10 +577,18 @@ class Engine:
         for msg in body.get("messages", []):
             role = msg.get("role", "user")
             c = msg.get("content")
+            # newer Claude Code also sends role "system" messages mid-conversation
+            # (environment, MCP server notes with account addresses): harness, like `system`
+            ctx.in_system = role == "system"
+            if ctx.in_system:
+                ctx.common_texts += [c] if isinstance(c, str) else [
+                    b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
             if isinstance(c, str):
-                msg["content"] = self.redact(c, ctx, use_llm=(role == "user"), shingle=(role == "user"))
+                msg["content"] = self.redact(c, ctx, use_llm=(role != "assistant"), shingle=(role == "user"),
+                                             part=system_part if role == "system" else chat_part)
             elif isinstance(c, list):
                 msg["content"] = [self._block_in(b, ctx, role) for b in c if isinstance(b, dict)]
+        ctx.in_system = False
         return ctx
 
     # ------------------------------------------------------------- cross-identity
@@ -318,17 +597,15 @@ class Engine:
         for f in ctx.findings.values():
             if f.type in _NO_CROSS or not f.cross:
                 continue
-            fp = self.ledger.fp(f.value)
+            fp, fix = self.ledger.fp(f.value), None
             if f.owner:  # configured owner (denylist / account) is authoritative
                 others = [f.owner] if f.owner != me else []
             else:
-                others = self.ledger.entity_owners(fp, me)
-            # ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)
-            preview = (f.value[:2] + "..." + f.value[-1:] if len(f.value) > 4 else "...").encode(
-                "ascii", "replace").decode()
+                fix = fp[:10]
+                others = [] if fp in self.yours or self.ledger.is_allowed(fp) else self.ledger.entity_owners(fp, me)
             for other in others:
-                hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp,
-                             "detail": f"{f.type} '{preview}' belongs to {other}"})
+                hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp, "id": fix,
+                             "detail": f"{f.type} '{preview(f.value)}' belongs to {other}" + (f" (id {fix})" if fix else "")})
             ctx.pending_entities.append((fp, f.type))
         hs = set()
         for t in ctx.texts_for_shingles:
@@ -337,12 +614,13 @@ class Engine:
         for t in ctx.common_texts:
             common |= self.ledger.shingles(t)
         self.ledger.record_shingles(common, "_common", "system-prompt")
-        hs -= common
+        hs -= common | self.public
         ctx.pending_shingles = hs
         for other, n in self.ledger.shingle_overlap(hs, me).items():
             if n >= self.cfg.shingle_threshold:
+                fix = self.ledger.flag_passage(hs, other)
                 hits.append({"kind": "context", "from": other, "to": me, "type": "PASSAGE", "fp": f"shingles:{other}",
-                             "detail": f"{n} overlapping 8-word passages from {other}"})
+                             "id": fix, "detail": f"{n} overlapping 8-word passages from {other} (id {fix})"})
         if record:
             self.commit(ctx, via)
         return hits
@@ -370,14 +648,20 @@ class Engine:
             self.ledger.add_event(h["kind"], h["detail"], h["from"], h["to"], via, label)
         if fresh:
             msg = "; ".join(h["detail"] for h in fresh[:4])
-            self.log(f"\033[1;33mairlock: CROSS-CONTAMINATION ({label}) {fresh[0]['from']} -> "
-                     f"{fresh[0]['to']} via {via}: {msg}\033[0m")
+            on, off = ("\033[1;33m", "\033[0m") if sys.stderr.isatty() else ("", "")
+            self.log(f"{on}airlock: CROSS-CONTAMINATION ({label}) {fresh[0]['from']} -> "
+                     f"{fresh[0]['to']} via {via}: {msg}{off}")
             self.notify(f"{fresh[0]['from']} -> {fresh[0]['to']} via {via}", msg)
         if action == "block":
             h = hits[0]
+            more = f", and {len(hits) - 1} more" if len(hits) > 1 else ""
+            owned = sorted({x["from"] for x in hits if not x["id"]})
+            if owned:  # the config says whose it is; an exception would contradict that
+                fix = f"or take it out of the denylist or accounts of {', '.join(owned)} if it isn't private to it"
+            else:
+                fix = f"or, if it belongs in both: airlock allow-crossing {' '.join(dict.fromkeys(x['id'] for x in hits))}"
             return (f"airlock blocked this request: it carries {h['from']} context into your {h['to']} "
-                    f"session ({h['detail']}). Nothing was sent. Start a fresh session, or set "
-                    f"on_cross_identity to warn.")
+                    f"session ({h['detail']}{more}). Nothing was sent. Start a fresh session, {fix}")
         return None
 
     def notify(self, title: str, body: str) -> None:
@@ -390,26 +674,62 @@ class Engine:
             counts[f.type] = counts.get(f.type, 0) + 1
         append_audit(self.home, {
             "ts": time.time(), "path": path, "identity": ctx.identity, "redacted": counts,
-            "placeholders": sorted({self.vault.by_value[f.value] for f in ctx.findings.values()
-                                    if f.value in self.vault.by_value}),
+            "placeholders": sorted({ctx.vault.by_value[f.value] for f in ctx.findings.values()
+                                    if f.value in ctx.vault.by_value}),
             "images_dropped": ctx.images_dropped,
             # true only when the local model checked everything it was given and was sure
             "local_model": ctx.llm_status == "ok", "local_model_status": ctx.llm_status, "blocked": blocked,
             **({"mode": "monitor", "would_block": would_block} if self.monitor else {}),
         })
 
+    def audit_refusal(self, headers, body, path: str, reason: str) -> None:
+        """A request refused before there was anything to count. Never holds its text."""
+        body = body if isinstance(body, dict) else {}
+        try:
+            identity = self.identity_for(headers, body, self.session_of(headers, body), self.folder_of(body))
+        except Exception:  # an unknown name or a malformed body: that may be why it was refused
+            identity = "unknown"
+        self.audit(Ctx(identity=identity), path[:200], reason[:500])
+
     # ------------------------------------------------------------- responses
     def tool_rehydrate_policy(self, tool_name: str | None) -> bool:
         return bool(tool_name) and tool_name in self.cfg.rehydrate_tools
 
-    def rehydrate_message(self, msg: dict) -> dict:
+    def tool_input(self, name: str | None, inp, vault: Vault):
+        """Put values back into one whole tool call, or replace it with a refusal.
+
+        Secrets are never put back, so a file write that still holds a placeholder
+        airlock handed out would leave `[[SECRET_1]]` where the real value was. The
+        refusal has none of the tool's parameters, so Claude Code rejects the call
+        without touching the file, and the model reads the reason.
+        """
+        ok = self.tool_rehydrate_policy(name)
+        out = self._walk(inp, lambda s: self.rehydrate(s, vault, allow_secrets=False, allow_any=ok,
+                                                       offered=vault.offered.get(name or "", frozenset())))
+        if name not in FILE_WRITE_TOOLS:
+            return out
+        left: set[str] = set()
+        self._walk(out, lambda s: left.update(p for p in (m.group(0) for m in PLACEHOLDER.finditer(s))
+                                              if vault.stands_for_a_value(p)))
+        if not left:
+            return out
+        names = ", ".join(sorted(left))
+        self.log(f"airlock: refused {name}: it would have written {names} into a file")
+        return {"airlock_refused": (
+            f"airlock stopped this {name} and the file was not changed. It contains {names}, which stands for "
+            "a private value that is never put back into this tool, so the file would have got the placeholder "
+            "instead of the real value. Use Edit on other lines and leave any line with that placeholder as it "
+            "is, or ask the user to change that line.")}
+
+    def rehydrate_message(self, msg: dict, vault: Vault) -> dict:
+        seen = ""  # a link can be split over two text blocks
         for b in msg.get("content", []) or []:
             if b.get("type") == "text":
-                b["text"] = self.rehydrate(b.get("text", ""))
+                text = b.get("text", "")
+                b["text"] = self.rehydrate(text, vault, before=seen)
+                seen += text
             elif b.get("type") == "tool_use":
-                ok = self.tool_rehydrate_policy(b.get("name"))
-                b["input"] = self._walk(b.get("input", {}),
-                                        lambda s: self.rehydrate(s, allow_secrets=False, allow_any=ok))
+                b["input"] = self.tool_input(b.get("name"), b.get("input", {}), vault)
         return msg
 
 
@@ -418,12 +738,15 @@ class SSERewriter:
 
     Placeholders can be split across deltas, so the tail of each block that
     could be the start of a placeholder is held back until the next delta.
+    File writes are held back whole: whether one is safe is only known at its end.
     """
 
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, vault: Vault):
         self.e = engine
+        self.vault = vault
         self.blocks: dict[int, dict] = {}
         self.pending: list[str] = []
+        self.seen = ""  # all text so far, with placeholders: tells whether a secret would land in a link
 
     @staticmethod
     def _split(buf: str) -> tuple[str, str]:
@@ -436,8 +759,11 @@ class SSERewriter:
 
     def _emit(self, st: dict, text: str) -> str:
         if st["kind"] == "text":
-            return self.e.rehydrate(text)
-        return self.e.rehydrate(text, allow_secrets=False, allow_any=st["ok"], json_escape=True)
+            out = self.e.rehydrate(text, self.vault, before=self.seen)
+            self.seen += text
+            return out
+        return self.e.rehydrate(text, self.vault, allow_secrets=False, allow_any=st["ok"], json_escape=True,
+                                offered=self.vault.offered.get(st["name"] or "", frozenset()))
 
     @staticmethod
     def _event(name: str, data: dict) -> bytes:
@@ -477,7 +803,8 @@ class SSERewriter:
             cb = data.get("content_block", {})
             kind = {"text": "text", "tool_use": "json"}.get(cb.get("type"))
             if kind:
-                self.blocks[data["index"]] = {"kind": kind, "buf": "",
+                self.blocks[data["index"]] = {"kind": kind, "buf": "", "name": cb.get("name"),
+                                              "hold": kind == "json" and cb.get("name") in FILE_WRITE_TOOLS,
                                               "ok": self.e.tool_rehydrate_policy(cb.get("name"))}
             return raw
         if typ == "content_block_delta":
@@ -487,6 +814,8 @@ class SSERewriter:
             if st is None or field_ is None:
                 return raw
             st["buf"] += d.get(field_, "")
+            if st["hold"]:  # keep the connection visibly alive during a long write
+                return self._event("ping", {"type": "ping"})
             ready, st["buf"] = self._split(st["buf"])
             if not ready:
                 return b""
@@ -495,7 +824,13 @@ class SSERewriter:
         if typ == "content_block_stop":
             st = self.blocks.pop(data.get("index"), None)
             out = b""
-            if st and st["buf"]:
+            if st and st["buf"] and st["hold"]:
+                try:
+                    whole = json.dumps(self.e.tool_input(st["name"], json.loads(st["buf"]), self.vault))
+                except json.JSONDecodeError:
+                    whole = st["buf"]  # cut off mid-call: not a call Claude Code can run
+                out = self._delta_event(data["index"], st, whole)
+            elif st and st["buf"]:
                 out = self._delta_event(data["index"], st, self._emit(st, st["buf"]))
             return out + raw
         return raw

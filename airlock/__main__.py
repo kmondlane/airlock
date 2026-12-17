@@ -6,6 +6,7 @@
   python3 -m airlock ingest --identity work --source otter FILE...   log notes into the ledger
   python3 -m airlock watch --identity personal --source granola DIR  flag new notes live
   python3 -m airlock ask "QUESTION" FILE...     send only the smallest generic question
+  python3 -m airlock allow-crossing ID          let a blocked detail or passage be in every identity
   python3 -m airlock report                     after-the-fact cross-contamination review
   python3 -m airlock init                       write your config (work and personal folders)
   python3 -m airlock doctor                     check the setup and say how to fix it
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import socket
 import sys
 import time
@@ -41,6 +43,11 @@ def _engine(args, need_model: bool) -> Engine:
     lmc = cfg.local_model
     if need_model and lmc.get("enabled") and not getattr(args, "no_llm", False):
         lm = detect.LocalModel(lmc["url"], lmc["model"], timeout=lmc.get("timeout", 90))
+    if getattr(args, "identity", None) is not None:
+        try:
+            cfg.check_identity(args.identity)
+        except cfgmod.UnknownIdentity as e:
+            sys.exit(f"airlock: {e}")
     home = cfgmod.HOME
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     return Engine(cfg, home, lm)
@@ -53,7 +60,7 @@ def _read(p: Path) -> str:
 def cmd_serve(args):
     from .proxy import serve
     eng = _engine(args, need_model=True)
-    serve(eng, args.host, args.port, args.upstream, args.dump_dir)
+    serve(eng, args.host, args.port, args.upstream, cfgmod.proxy_token(cfgmod.HOME), args.dump_dir)
 
 
 def _listening(port: int) -> bool:
@@ -100,10 +107,26 @@ def cmd_run(args):
     elif args.monitor:
         print(f"airlock: a proxy is already running on port {args.port}, so --monitor doesn't apply; "
               "it keeps the mode it was started with", file=sys.stderr)
-    env = dict(os.environ, ANTHROPIC_BASE_URL=url)
-    if args.identity:
-        extra = env.get("ANTHROPIC_CUSTOM_HEADERS", "")
-        env["ANTHROPIC_CUSTOM_HEADERS"] = (extra + "\n" if extra else "") + f"x-airlock-identity: {args.identity}"
+    from .proxy import preflight
+    # keep the user's own headers; ours may be there already when run is used inside a session
+    keep, identity = [], args.identity
+    for line in os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "x-airlock-identity" and identity is None:
+            identity = value.strip()
+        elif line.strip() and not name.strip().lower().startswith("x-airlock-"):
+            keep.append(line)
+    token = cfgmod.proxy_token(cfgmod.HOME)
+    problem = preflight(args.port, token, identity)
+    if problem:
+        if started:
+            started.terminate()
+        sys.exit(problem)
+    keep.append(f"x-airlock-token: {token}")
+    if identity is not None:
+        keep.append(f"x-airlock-identity: {identity}")
+    env = dict(os.environ, ANTHROPIC_BASE_URL=url,
+               ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
     if not started:
         sys.exit(osutil.launch(cmd, env))
@@ -188,6 +211,48 @@ def cmd_watch(args):
                 seen[p] = m
                 _ingest_one(eng, p, args.identity, args.source, eng.lm is not None)
         time.sleep(args.interval)
+
+
+def cmd_allow_crossing(args):
+    eng = _engine(args, need_model=False)
+    led = eng.ledger
+    if args.list:
+        for a in led.allowed():
+            size = f", {a['size']} overlapping 8-word passages" if a["kind"] == "passage" else ""
+            print(f"  {a['id']}  {a['kind']}{size}, allowed {datetime.fromtimestamp(a['ts']):%Y-%m-%d %H:%M}")
+        return
+    if not args.what:
+        sys.exit("airlock allow-crossing: give the id from the block message, the value itself, or --file FILE")
+    if args.remove:
+        for id_ in args.what:
+            if not led.disallow(id_):
+                sys.exit(f"airlock allow-crossing: {id_} isn't in the list. See: airlock allow-crossing --list")
+            print(f"{id_}: blocked again when it crosses")
+        return
+    todo, owners = [], {led.fp(v): owner for v, (_, _, owner) in eng.static.items() if owner}
+    for w in args.what:  # check them all before changing anything
+        if args.file:
+            hs = led.shingles(_read(Path(w)))
+            if not hs:
+                sys.exit(f"airlock allow-crossing: {w} has no passage to allow (fewer than 8 words)")
+            todo.append((led.passage_id(hs), "passage", hs))
+            continue
+        if re.fullmatch(r"p?[0-9a-f]{10}", w):
+            owner = next((o for fp, o in owners.items() if fp[:10] == w), None)
+            found = led.flagged(w)
+            if not found and not owner:
+                sys.exit(f"airlock allow-crossing: nothing was flagged under {w}")
+            kind, hs = found or ("detail", set())
+        else:
+            kind, hs = "detail", {led.fp(w)}
+            owner = owners.get(led.fp(w))
+        if owner:
+            sys.exit(f"airlock allow-crossing: {w} is in the denylist or accounts of {owner}. Take it out there instead.")
+        todo.append((w if kind == "passage" else min(hs)[:10], kind, hs))
+    for id_, kind, hs in todo:
+        led.allow(id_, kind, hs)
+        print(f"{id_}: this {kind} may now be in every identity (it is still masked). "
+              f"Undo: airlock allow-crossing --remove {id_}")
 
 
 def cmd_report(args):
@@ -299,6 +364,13 @@ def main(argv=None):
     a.add_argument("--upstream", default=os.environ.get("AIRLOCK_UPSTREAM", "https://api.anthropic.com"))
     a.add_argument("--yes", action="store_true", help="don't ask before sending")
     a.set_defaults(fn=cmd_ask)
+
+    ac = sub.add_parser("allow-crossing", help="let a blocked detail or passage be in every identity")
+    ac.add_argument("what", nargs="*", help="id from the block message or report, or the value itself")
+    ac.add_argument("--file", action="store_true", help="WHAT is a file: allow all its text, e.g. a shared policy")
+    ac.add_argument("--list", action="store_true", help="show what is allowed")
+    ac.add_argument("--remove", action="store_true", help="take back an exception")
+    ac.set_defaults(fn=cmd_allow_crossing)
 
     rp = sub.add_parser("report", help="after-the-fact cross-contamination review")
     rp.add_argument("--days", type=float, default=7)

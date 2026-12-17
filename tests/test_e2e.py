@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,20 @@ ENV = dict(os.environ, AIRLOCK_HOME=str(TMP / "home"), PYTHONPATH=str(ROOT))
 ENV.pop("HTTPS_PROXY", None)
 ENV.pop("https_proxy", None)
 PROCS = []
+
+
+def free_port() -> int:
+    # fixed ports collide with a real airlock (8787) or Ollama (11434) already running
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+UPSTREAM, TAP, MODEL, PROXY = (free_port() for _ in range(4))
+CONFIG = TMP / "airlock.config.json"
+_cfg = json.loads((ROOT / "demo/airlock.config.json").read_text())
+_cfg["local_model"]["url"] = f"http://127.0.0.1:{MODEL}/v1/chat/completions"
+CONFIG.write_text(json.dumps(_cfg))
 
 SECRETS = ["sk_test_51DemoOnlyNotARealKey9xQ2mZ7", "nwh-7f3a9c2e81d4b6a05e", "Tr0ub4dor-demo",
            "dana.whitfield@northwindhealth.com", "Dana Whitfield", "Marcus Oyelaran", "Northwind Health",
@@ -52,6 +67,7 @@ def start(*args, wait_port=None):
 def post(port, body, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     h = {"Content-Type": "application/json", "x-api-key": "test", "anthropic-version": "2023-06-01"}
+    h["x-airlock-token"] = (TMP / "home/token").read_text()
     h.update(headers or {})
     c.request("POST", "/v1/messages?beta=true", body=json.dumps(body), headers=h)
     r = c.getresponse()
@@ -73,13 +89,15 @@ def request(cwd, user_text, tool_text):
 
 
 def stream_text(sse: str):
-    text, tool = "", ""
+    text, tools = "", {}
     for line in sse.splitlines():
         if line.startswith("data:"):
-            d = json.loads(line[5:]).get("delta", {})
+            ev = json.loads(line[5:])
+            d = ev.get("delta", {})
             text += d.get("text", "")
-            tool += d.get("partial_json", "")
-    return text, tool
+            if "partial_json" in d:
+                tools[ev["index"]] = tools.get(ev["index"], "") + d["partial_json"]
+    return text, [json.loads(t) for _, t in sorted(tools.items())]
 
 
 def check(cond, msg):
@@ -91,42 +109,41 @@ def check(cond, msg):
 def main():
     work = ROOT / "demo/work-repo"
     files = "\n".join((work / f).read_text() for f in (".env", "customers.csv", "billing.py"))
-    start("tools/mock_upstream.py", "9100", str(TMP / "upstream.jsonl"), wait_port=9100)
-    start("tools/tap.py", "9000", "http://127.0.0.1:9100", str(CAPTURE), wait_port=9000)
-    start("tools/fake_local_model.py", "11434", wait_port=11434)
-    cfg = ["-m", "airlock", "--config", "demo/airlock.config.json", "serve", "--port", "8787",
-           "--upstream", "http://127.0.0.1:9000"]
-    start(*cfg, wait_port=8787)
+    start("tools/mock_upstream.py", str(UPSTREAM), str(TMP / "upstream.jsonl"), wait_port=UPSTREAM)
+    start("tools/tap.py", str(TAP), f"http://127.0.0.1:{UPSTREAM}", str(CAPTURE), wait_port=TAP)
+    start("tools/fake_local_model.py", str(MODEL), wait_port=MODEL)
+    cfg = ["-m", "airlock", "--config", str(CONFIG), "serve", "--port", str(PROXY),
+           "--upstream", f"http://127.0.0.1:{TAP}"]
+    start(*cfg, wait_port=PROXY)
 
     # 1. work session reads secrets and customer data
-    status, sse = post(8787, request(str(work), "Why does billing for Dana Whitfield fail?", files))
+    status, sse = post(PROXY, request(str(work), "Why does billing for Dana Whitfield fail?", files))
     check(status == 200, f"work request goes through ({status})")
     cap = CAPTURE.read_text()
     leaked = [s for s in SECRETS if s.lower() in cap.lower()]
     check(not leaked, f"tap capture holds none of the {len(SECRETS)} private values (leaked: {leaked})")
     check("[[" in cap, "tap capture shows placeholders instead")
-    text, tool = stream_text(sse)
+    text, (safe, with_secret) = stream_text(sse)
     check("[[" not in text and ("@" in text or "Whitfield" in text or "Northwind" in text),
           f"answer text comes back with real values: {text!r}")
-    tool_in = json.loads(tool)
-    check("[[" not in tool_in["content"].split("key:")[0], f"Write tool gets the real non-secret value: {tool_in['content']!r}")
-    check("[[SECRET" in tool_in["content"] or "[[KEY" in tool_in["content"] or "[[PASSWORD" in tool_in["content"],
-          "secret stays a placeholder inside the tool call")
+    check("[[" not in safe["content"], f"Write tool gets the real non-secret value: {safe['content']!r}")
+    check(list(with_secret) == ["airlock_refused"] and not any(s in json.dumps(with_secret) for s in SECRETS),
+          "a Write that holds a secret is refused, and the refusal doesn't reveal it")
 
     # 2. personal session pastes a work passage -> blocked, nothing sent
     before = CAPTURE.stat().st_size
     personal = ROOT / "demo/personal-repo"
-    status, body = post(8787, request(str(personal), "Help me tidy this note: The board approved the Bluefin "
+    status, body = post(PROXY, request(str(personal), "Help me tidy this note: The board approved the Bluefin "
                                       "rollout for March, but keep it quiet until the press release on the 14th.",
                                       "# weekend-project"))
     check(status == 400 and "work" in body and "personal" in body, f"work context in personal session blocked: {body[:160]}")
     check(CAPTURE.stat().st_size == before, "blocked request never reached the wire")
 
     # 2b. passage-only leak (no denylisted words): ingest the work transcript, then paste a line of it
-    subprocess.run([sys.executable, "-m", "airlock", "--config", "demo/airlock.config.json", "ingest",
+    subprocess.run([sys.executable, "-m", "airlock", "--config", str(CONFIG), "ingest",
                     "--identity", "work", "--source", "otter", "demo/notes/work-otter-northwind-sync.txt"],
                    cwd=ROOT, env=ENV, capture_output=True, text=True)
-    status, body = post(8787, request(str(personal), "Rewrite: Our renewal is contingent on getting the nightly "
+    status, body = post(PROXY, request(str(personal), "Rewrite: Our renewal is contingent on getting the nightly "
                                       "invoice retry fixed before the end of the quarter, so plan accordingly.",
                                       "# weekend-project"))
     check(status == 400 and "passages" in body, f"pasted meeting passage (no keywords) blocked: {body[90:200]}")
@@ -134,7 +151,7 @@ def main():
     # 3. local model down -> fail closed
     PROCS[2].kill()
     time.sleep(0.3)
-    status, body = post(8787, request(str(work), "New question about Priya Raman", "nothing"))
+    status, body = post(PROXY, request(str(work), "New question about Priya Raman", "nothing"))
     check(status == 400 and "local model" in body, f"local model down -> request refused: {body[:120]}")
     check(CAPTURE.stat().st_size == before, "refused request never reached the wire")
     refused = [json.loads(l) for l in (TMP / "home/audit.jsonl").read_text().splitlines()]
@@ -143,12 +160,12 @@ def main():
           f"refusals are in the audit log ({len(refused)} blocked entries)")
 
     # 4. note takers: a personal Granola note quoting the work Otter transcript
-    out = subprocess.run([sys.executable, "-m", "airlock", "--config", "demo/airlock.config.json", "ingest",
+    out = subprocess.run([sys.executable, "-m", "airlock", "--config", str(CONFIG), "ingest",
                           "--identity", "personal", "--source", "granola",
                           "demo/notes/personal-granola-dinner-planning.txt"],
                          cwd=ROOT, env=ENV, capture_output=True, text=True)
     check("cross-identity flag" in out.stdout, f"personal note quoting work meeting is flagged: {out.stdout.strip()}")
-    rep = subprocess.run([sys.executable, "-m", "airlock", "--config", "demo/airlock.config.json", "report"],
+    rep = subprocess.run([sys.executable, "-m", "airlock", "--config", str(CONFIG), "report"],
                          cwd=ROOT, env=ENV, capture_output=True, text=True).stdout
     check("granola" in rep and "claude-code" in rep, "after-the-fact report lists both the agent and note-taker flags")
     print(rep)

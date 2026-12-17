@@ -22,6 +22,11 @@ _WORD = re.compile(r"[a-z0-9@._'\-]+")
 _REMINDER = re.compile(r"<(system-reminder|tools-used-before-summary|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>", re.S)
 
 
+# the Read tool's "   12<tab>": the same passage must match with and without them
+_LINE_NUMBER = re.compile(r"^[ \t]*\d+(?:\t|→)", re.M)
+_PENDING_DAYS = 30
+
+
 def _key(home: Path) -> bytes:
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     kf = home / "key"
@@ -46,6 +51,8 @@ class Ledger:
                 PRIMARY KEY (h, identity));
             CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, detail TEXT, from_identity TEXT,
                 to_identity TEXT, via TEXT, action TEXT);
+            CREATE TABLE IF NOT EXISTS allowed (h TEXT, id TEXT, kind TEXT, ts REAL, PRIMARY KEY (h, id));
+            CREATE TABLE IF NOT EXISTS flagged_passages (h TEXT, id TEXT, ts REAL, PRIMARY KEY (h, id));
             """)
             self.db.commit()
 
@@ -54,7 +61,7 @@ class Ledger:
         return hmac.new(self.key, value.strip().lower().encode(), hashlib.sha256).hexdigest()[:24]
 
     def shingles(self, text: str) -> set[str]:
-        words = _WORD.findall(_REMINDER.sub(" ", text).lower())
+        words = _WORD.findall(_LINE_NUMBER.sub("", _REMINDER.sub(" ", text)).lower())
         out = set()
         for i in range(0, max(0, len(words) - SHINGLE_WORDS + 1)):
             g = " ".join(words[i:i + SHINGLE_WORDS])
@@ -86,10 +93,60 @@ class Ledger:
                 part = hl[i:i + 500]
                 q = (f"SELECT identity, COUNT(*) FROM shingles WHERE identity NOT IN (?, '_common') "
                      f"AND h IN ({','.join('?' * len(part))}) "
-                     f"AND h NOT IN (SELECT h FROM shingles WHERE identity='_common') GROUP BY identity")
+                     f"AND h NOT IN (SELECT h FROM shingles WHERE identity='_common') "
+                     f"AND h NOT IN (SELECT h FROM allowed) GROUP BY identity")
                 for ident, n in self.db.execute(q, [exclude, *part]):
                     counts[ident] = counts.get(ident, 0) + n
         return counts
+
+    # -- exceptions: what the user said may be in every identity (`airlock allow-crossing`)
+    def passage_id(self, hs: set[str]) -> str:
+        return "p" + hashlib.sha256("".join(sorted(hs)).encode()).hexdigest()[:10]
+
+    def flag_passage(self, hs: set[str], other: str) -> str:
+        """Remember which hashes were flagged, so the user can allow them by a short id."""
+        now, hl, found = time.time(), list(hs), set()
+        with self.lock:
+            for i in range(0, len(hl), 500):
+                part = hl[i:i + 500]
+                found.update(r[0] for r in self.db.execute(
+                    f"SELECT h FROM shingles WHERE identity=? AND h IN ({','.join('?' * len(part))}) "
+                    "AND h NOT IN (SELECT h FROM allowed)", [other, *part]))
+            pid = self.passage_id(found)
+            self.db.execute("DELETE FROM flagged_passages WHERE ts<?", (now - _PENDING_DAYS * 86400,))
+            self.db.executemany("INSERT OR REPLACE INTO flagged_passages VALUES (?,?,?)",
+                                [(h, pid, now) for h in found])
+            self.db.commit()
+        return pid
+
+    def flagged(self, id_: str) -> tuple[str, set[str]] | None:
+        """(kind, hashes) for an id shown in a block message or report."""
+        table, col = ("flagged_passages", "id") if id_.startswith("p") else ("entities", "substr(fp, 1, 10)")
+        what = "h" if id_.startswith("p") else "fp"
+        with self.lock:
+            rows = self.db.execute(f"SELECT DISTINCT {what} FROM {table} WHERE {col}=?", (id_,)).fetchall()
+        return ("passage" if id_.startswith("p") else "detail", {r[0] for r in rows}) if rows else None
+
+    def allow(self, id_: str, kind: str, hs: set[str]) -> None:
+        now = time.time()
+        with self.lock:
+            self.db.executemany("INSERT OR REPLACE INTO allowed VALUES (?,?,?,?)", [(h, id_, kind, now) for h in hs])
+            self.db.commit()
+
+    def disallow(self, id_: str) -> bool:
+        with self.lock:
+            n = self.db.execute("DELETE FROM allowed WHERE id=?", (id_,)).rowcount
+            self.db.commit()
+        return n > 0
+
+    def is_allowed(self, h: str) -> bool:
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM allowed WHERE h=?", (h,)).fetchone() is not None
+
+    def allowed(self) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT id, kind, COUNT(*), MAX(ts) FROM allowed GROUP BY id ORDER BY 4").fetchall()
+        return [{"id": r[0], "kind": r[1], "size": r[2], "ts": r[3]} for r in rows]
 
     def record_shingles(self, hs: set[str], identity: str, source: str) -> None:
         now = time.time()

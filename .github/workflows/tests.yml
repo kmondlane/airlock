@@ -24,6 +24,16 @@ jobs:
         run: python tests/test_product.py
       - name: Allow list, custom rules and monitor mode tests
         run: python tests/test_features.py
+      - name: Masking, sessions and crossings tests
+        run: |
+          python tests/test_harness.py
+          python tests/test_leaks.py
+          python tests/test_file_safety.py
+          python tests/test_access.py
+          python tests/test_sessions.py
+          python tests/test_crossings.py
+          python tests/test_coverage.py
+          python tests/test_tools.py
       - name: Offline end-to-end tests
         run: python tests/test_e2e.py
       - name: Demo walkthrough runs clean
