@@ -313,7 +313,7 @@ class Engine:
             except detect.LocalModelError as e:
                 _llm_mark(ctx, "failed")
                 if self.cfg.fail_closed:
-                    raise Blocked(f"{e}. Nothing was sent. Start Ollama, or run with --fail-open.", ctx) from e
+                    raise Blocked(f"{e}. Nothing was sent. {getattr(e, 'hint', '')}".rstrip(), ctx) from e
                 self.log(f"airlock: WARNING {e}; continuing with rules only (fail-open)")
             else:
                 sp += found

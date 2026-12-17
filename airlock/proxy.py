@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import socket
+import ssl
 import sys
 import time
 import traceback
@@ -47,6 +48,10 @@ HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection",
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
+class BadProxySetting(ValueError):
+    """HTTPS_PROXY is set to something that isn't a usable proxy address."""
+
+
 def _connect(upstream: str, timeout: float = 600) -> http.client.HTTPConnection:
     u = urlparse(upstream)
     if u.scheme == "http":
@@ -54,11 +59,64 @@ def _connect(upstream: str, timeout: float = 600) -> http.client.HTTPConnection:
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
     if proxy:
         p = urlparse(proxy)
+        if not p.hostname:
+            raise BadProxySetting("no host name in it")
+        try:
+            p.port
+        except ValueError:
+            raise BadProxySetting("its port isn't a number") from None
         conn = http.client.HTTPSConnection(p.hostname, p.port or 443 if p.scheme == "https" else p.port or 80,
                                            timeout=timeout)
         conn.set_tunnel(u.hostname, u.port or 443)
         return conn
     return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout)
+
+
+def _kind(e: BaseException | None) -> str:
+    if e is None:
+        return "no error given"
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return "timed out"
+    text = str(e).strip()
+    return f"{type(e).__name__}: {text}" if text else type(e).__name__
+
+
+def _proxy_where(proxy: str) -> str:
+    """The proxy's host and port, never the user name and password a proxy URL can carry."""
+    p = urlparse(proxy)
+    try:
+        port = p.port
+    except ValueError:
+        port = None
+    port = port or (443 if p.scheme == "https" else 80)
+    host = p.hostname or "?"
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def why_unreachable(e: BaseException, upstream: str) -> str:
+    """Why a connection to the API (or the HTTPS proxy in front of it) couldn't be made, in plain words."""
+    u = urlparse(upstream)
+    proxy = None if u.scheme == "http" else os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    if isinstance(e, BadProxySetting):
+        return f"the HTTPS_PROXY setting isn't an address airlock can use ({e}; expected http://host:port)"
+    via = f" through the HTTPS proxy {_proxy_where(proxy)}" if proxy else ""
+    target = f"{u.hostname}{via}"
+    if isinstance(e, socket.gaierror):
+        name = urlparse(proxy).hostname if proxy else u.hostname
+        return f"couldn't look up {name}: is this computer online?"
+    if isinstance(e, ConnectionRefusedError):
+        where = _proxy_where(proxy) if proxy else f"{u.hostname}:{u.port or (80 if u.scheme == 'http' else 443)}"
+        return f"nothing accepted the connection at {where}"
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return f"no answer while connecting to {target}"
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return (f"the HTTPS certificate for {u.hostname} couldn't be verified ({e.verify_message}). "
+                "Software that inspects HTTPS on this network, such as a company proxy or antivirus, can cause this")
+    if isinstance(e, ssl.SSLError):
+        return f"the HTTPS connection to {target} failed ({_kind(e)})"
+    if proxy and "Tunnel connection failed" in str(e):
+        return f"the HTTPS proxy {_proxy_where(proxy)} refused to connect to {u.hostname} ({str(e).strip()})"
+    return f"couldn't reach {target} ({_kind(e)})"
 
 
 def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str, host: str = "127.0.0.1"):
@@ -270,45 +328,105 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 headers["Content-Length"] = str(len(body))
             try:
                 conn = _connect(upstream)
-                conn.request(self.command, base_path + self.path, body=body, headers=headers)
-                resp = conn.getresponse()
-            except (OSError, http.client.HTTPException) as e:
-                return self._error(502, f"airlock: upstream unreachable ({e})", "api_error")
+            except BadProxySetting as e:
+                engine.log(f"airlock: {why_unreachable(e, upstream)}")
+                return self._error(502, f"airlock: {why_unreachable(e, upstream)}. Nothing was sent.", "api_error")
+            try:
+                try:
+                    conn.connect()  # DNS, TCP, the HTTPS proxy's tunnel and TLS: nothing has left yet
+                except (OSError, http.client.HTTPException) as e:
+                    engine.log(f"airlock: {why_unreachable(e, upstream)}")
+                    return self._error(502, f"airlock: {why_unreachable(e, upstream)}. Nothing was sent.",
+                                       "api_error")
+                try:
+                    conn.request(self.command, base_path + self.path, body=body, headers=headers)
+                    resp = conn.getresponse()
+                except (OSError, http.client.HTTPException) as e:
+                    why = (f"the connection to {up.hostname} broke before it answered ({_kind(e)}). "
+                           "The request may have reached the API")
+                    engine.log(f"airlock: {why}")
+                    return self._error(502, f"airlock: {why}.", "api_error")
+                self._answer(resp, vault)
+            finally:
+                conn.close()
+
+        def _answer(self, resp: http.client.HTTPResponse, vault) -> None:
             ctype = resp.getheader("Content-Type", "")
+            put_back = bool(vault) and resp.status == 200
+            if put_back and "json" in ctype and "text/event-stream" not in ctype:
+                # read it whole before answering, so a broken answer becomes a clear error, not a cut-off one
+                try:
+                    msg = json.loads(resp.read())
+                    out = json.dumps(engine.rehydrate_message(msg, vault)).encode()
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    why = f"the API's answer couldn't be read ({_kind(e)})"
+                    engine.log(f"airlock: {why}")
+                    return self._error(502, f"airlock: {why}.", "api_error")
+                self._head(resp, {"Content-Length": str(len(out))})
+                if self.command != "HEAD":
+                    self.wfile.write(out)
+                return
+            self._head(resp, {"Content-Length": "0"} if self.command == "HEAD" else {"Transfer-Encoding": "chunked"})
+            if self.command == "HEAD":
+                return
+            stream = "text/event-stream" in ctype
+            sse = SSERewriter(engine, vault) if put_back and stream else None
+            ended = False  # saw message_stop or an error event: the stream is whole
+            held = b""  # with nothing to put back, a stream is still sent one whole event at a time
+            try:
+                while True:
+                    try:
+                        line = resp.readline() if stream else (
+                            resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536))
+                    except (OSError, http.client.HTTPException) as e:
+                        broke = e
+                        break
+                    if not line:
+                        broke = None
+                        break
+                    if not stream:
+                        self._chunk(line)
+                        continue
+                    text = line.decode("utf-8", "replace")
+                    if text.startswith("event:") and text[6:].strip() in ("message_stop", "error"):
+                        ended = True
+                    if sse:
+                        self._chunk(sse.feed_line(text.rstrip("\r\n")))
+                    elif text.strip("\r\n"):
+                        held += line
+                    else:  # a blank line ends an event: send it whole
+                        self._chunk(held + line)
+                        held = b""
+                cut_off = stream and resp.status == 200 and not ended
+                if held and not cut_off:  # a whole stream whose last event had no closing blank line
+                    self._chunk(held)
+                if sse and not cut_off:  # a cut-off stream's last lines (and `held`) are a cut-off event: dropped
+                    self._chunk(sse.finish())
+                if cut_off:
+                    # Claude Code would show a cut-off answer as if it were whole: say what happened instead
+                    why = (f"the API stopped in the middle of its answer ({_kind(broke)})" if broke
+                           else "the API closed the connection before its answer was complete")
+                    engine.log(f"airlock: {why}")
+                    self._chunk(b"\n" + SSERewriter._event("error", {"type": "error", "error": {
+                        "type": "api_error", "message": f"airlock: {why}. Try again."}}))
+                elif broke is not None:
+                    # nothing in a plain body can say so: don't end it as if it were whole
+                    engine.log(f"airlock: the API stopped in the middle of its answer ({_kind(broke)})")
+                    self.close_connection = True
+                    return
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
+                self.close_connection = True  # Claude Code went away: nobody to tell
+
+        def _head(self, resp: http.client.HTTPResponse, extra: dict) -> None:
             self.send_response(resp.status)
             for k, v in resp.getheaders():
                 if k.lower() not in HOP and k.lower() != "content-encoding":
                     self.send_header(k, v)
-            if self.command == "HEAD":
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            self.send_header("Transfer-Encoding", "chunked")
+            for k, v in extra.items():
+                self.send_header(k, v)
             self.end_headers()
-            try:
-                if vault and resp.status == 200 and "text/event-stream" in ctype:
-                    sse = SSERewriter(engine, vault)
-                    while True:
-                        line = resp.readline()
-                        if not line:
-                            break
-                        self._chunk(sse.feed_line(line.decode("utf-8").rstrip("\r\n")))
-                    self._chunk(sse.finish())
-                elif vault and resp.status == 200 and "json" in ctype:
-                    msg = json.loads(resp.read())
-                    self._chunk(json.dumps(engine.rehydrate_message(msg, vault)).encode())
-                else:
-                    while True:
-                        data = resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
-                        if not data:
-                            break
-                        self._chunk(data)
-                self.wfile.write(b"0\r\n\r\n")
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, socket.timeout):
-                pass
-            finally:
-                conn.close()
 
     return Handler
 
