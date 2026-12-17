@@ -98,8 +98,21 @@ export async function proxyStatus(port = 8787) {
   const mine = pid ? m : null;
   const p = mine?.port ?? port;
   const up = mine ? true : await portOpen(p);
+  // what the running proxy says about itself (no token needed); null if it isn't airlock
+  const health = up ? await getJson(p, "/airlock/health") : null;
+  const running =
+    health?.app === "airlock"
+      ? {
+          mode: health.mode === "monitor" ? ("monitor" as const) : ("enforce" as const),
+          failClosed: health.fail_closed !== false,
+          version: typeof health.version === "string" ? health.version : null,
+        }
+      : null;
   return {
     up,
+    /** something listens on the port, but it isn't airlock */
+    foreign: up && !mine && running === null,
+    running,
     port: p,
     managed: Boolean(mine),
     upstream: mine?.upstream ?? null,

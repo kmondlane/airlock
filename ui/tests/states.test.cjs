@@ -16,7 +16,7 @@ require.extensions[".ts"] = (m, file) =>
 
 const modulePath = "../src/app/_components/states.ts";
 /** @type {import("../src/app/_components/states")} */
-const { modelState, proxyNote } = require(modulePath);
+const { modelState, proxyNote, requestOutcome } = require(modulePath);
 
 const base = {
   enabled: true,
@@ -62,4 +62,30 @@ test("proxy that can't be started says why and what to set", () => {
 test("proxy started elsewhere points to its own terminal", () => {
   assert.match(proxyNote({ up: true, managed: false, canStart: true, root: "/r" }, ""), /own terminal/);
   assert.equal(proxyNote({ up: true, managed: true, canStart: true, root: "/r" }, "2m ago"), "Started from this dashboard 2m ago.");
+});
+
+test("monitor mode: the model's state doesn't claim requests are refused", () => {
+  const s = modelState({ ...base, up: false, failClosed: true, monitor: true });
+  assert.doesNotMatch(s.note, /refused/);
+  assert.match(s.note, /unchanged/);
+});
+
+test("proxy notes for monitor mode and a port held by another program", () => {
+  const p = { up: true, managed: false, canStart: true, root: "/r", port: 8787 };
+  assert.match(proxyNote({ ...p, mode: "monitor" }, ""), /go out unchanged/);
+  assert.match(proxyNote({ ...p, foreign: true }, ""), /isn't airlock.*8787/);
+});
+
+test("request outcome labels", () => {
+  const r = { blocked: null, monitor: false, wouldBlock: null, localModel: true, localModelStatus: "ok" };
+  assert.deepEqual(requestOutcome(r), { label: "Sent", tone: "ok", sentAs: "Sent as", checkedBy: "Rules and the local model" });
+  assert.equal(requestOutcome({ ...r, blocked: "airlock blocked this request" }).label, "Blocked");
+  const watched = requestOutcome({ ...r, monitor: true, wouldBlock: "it carries work context" });
+  assert.equal(watched.label, "Would block");
+  assert.equal(watched.sentAs, "Would have been sent as");
+  assert.equal(requestOutcome({ ...r, monitor: true }).label, "Sent unchanged");
+  assert.match(requestOutcome({ ...r, localModel: false, localModelStatus: "failed" }).checkedBy, /failed/);
+  assert.match(requestOutcome({ ...r, localModel: false, localModelStatus: "unsure" }).checkedBy, /unsure/);
+  // entries from before local_model_status existed
+  assert.equal(requestOutcome({ ...r, localModelStatus: null }).checkedBy, "Rules and the local model");
 });
