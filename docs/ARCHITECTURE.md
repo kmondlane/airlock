@@ -1,0 +1,160 @@
+# How airlock works
+
+This is a map of the code for someone about to change it. The README says what airlock does
+for you; this says where each part lives and how a request moves through it. Everything here
+is in `airlock/`, uses only the Python standard library, and runs on your machine.
+
+## Modules
+
+| File | What it owns |
+|---|---|
+| `__main__.py` | The `airlock` command: `serve`, `run`, `scan`, `allow`, `allow-crossing`, `ingest`, `watch`, `report`, `ask`, `init`, `doctor`, `dashboard`. |
+| `config.py` | Loads `~/.airlock/config.json` over the defaults, identities (`paths`, `denylist`, `accounts`), and the proxy token in `~/.airlock/token`. `AIRLOCK_HOME` moves the folder. |
+| `proxy.py` | The local HTTP server Claude Code talks to. Decides who may use it, filters the body, sends it to the API and streams the answer back. |
+| `engine.py` | The filter. `Engine` masks requests and puts values back into answers; `Vault` holds one session's placeholders; `SSERewriter` does the same for a streamed answer. Also the cross-identity checks, audit log entries and desktop notifications. |
+| `detect.py` | Finding private values: regex rules, `.env` loading, table columns, custom rules, the local model (`LocalModel`), and `resolve()`, which keeps one span where several overlap. |
+| `ledger.py` | `~/.airlock/ledger.db` (SQLite): keyed hashes of what each identity has seen, your `allow-crossing` exceptions and the crossing events. Also appends to `~/.airlock/audit.jsonl`. |
+| `osutil.py` | Everything that differs between macOS, Linux and Windows: paths, launching the wrapped command, desktop notifications, the console. |
+| `ask.py` | `airlock ask`, the strict mode where only a generic question goes to the cloud. |
+| `admin.py` | `airlock init` and `airlock doctor`. |
+| `dashboard.py` | The built-in dashboard page and the summary numbers, read from the audit log and the ledger. |
+| `common/` | License texts (MIT, ISC, BSD, Apache 2.0, MPL) whose passages never count as a crossing. |
+| `data/` | A list of given names used by the name rules. |
+
+Outside the package: `ui/` is the separate Next.js dashboard, `tools/` holds the wiretap and
+the test doubles (`mock_upstream.py`, `fake_local_model.py`), `demo/` the offline walkthrough,
+and `tests/` the test scripts CI runs.
+
+## One request, start to finish
+
+`airlock run -- claude` starts the proxy if none is running and launches Claude Code with
+`ANTHROPIC_BASE_URL` pointing at it and the token in a header. From then on each call goes
+through these steps.
+
+### 1. Who is asking (`proxy.py`, `Handler._admit`)
+
+Before the body is read, the headers decide whether the caller may use the proxy at all. It
+answers only to a `Host` of `127.0.0.1`, `localhost` or `::1` when it listens on loopback (as it does
+by default), refuses anything a browser sends (`Origin`,
+`Sec-Fetch-Site`), and needs the `x-airlock-token` header to match `~/.airlock/token`. A
+named identity in `x-airlock-identity` must exist in the config. A refusal is a 403 with the
+reason and is written to the audit log (the same reason at most once a minute, so a stranger
+can't fill it). Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
+private. `/_airlock/check`, which gives the proxy's process id so the dashboard can stop the
+proxy it started, needs the token like everything else.
+
+### 2. What may go through (`proxy.py`, `do_POST`)
+
+Only `POST /v1/messages` and `POST /v1/messages/count_tokens` are filtered and sent on. Any
+other POST path is refused, and so is a body without a usable `Content-Length` (chunked
+bodies included), because a body that can't be read whole can't be checked. GET and HEAD go
+through unchanged.
+
+### 3. Filtering the body (`engine.py`, `Engine.filter_request`)
+
+- **Identity and session.** The session id comes from Claude Code's
+  `x-claude-code-session-id` header (or `metadata.user_id`). The identity comes from the
+  header if given, otherwise from the working folder Claude Code reports, matched against each
+  identity's `paths`. Each `(identity, session)` pair gets its own `Vault`, so one session's
+  placeholders never stand for another session's values. The session's folder also adds its
+  `.env` values to what is masked.
+- **Tool definitions first**, then the system prompt, so their placeholders get the same
+  numbers in every session and Anthropic's prompt cache keeps working. Tool names can't be
+  masked without breaking the tool, so a private value in a name is logged as a warning.
+- **Messages.** Text, tool results and tool-call inputs are masked. Images and PDFs are
+  replaced with a note unless `allow_images` is on. Thinking blocks are left as they are:
+  the API signs them, and the model only ever saw masked text.
+- **A fixed note** is added to the system prompt so the model doesn't tell you "the names
+  are masked" in a sentence you will read with the names put back.
+
+For each piece of text, `Engine.spans` collects candidate spans from, in order: values already
+known this run, your denylist and account emails and `.env` values, custom rules, the regex
+rules, table columns, and a user name repeated from a home path. Then, for text the model
+should read, the local model. Values you marked with `airlock allow` are then dropped from
+the list. Where spans overlap, `detect.resolve` keeps one: a secret
+first, then the longer span, then the earlier one. Each kept span is swapped for its placeholder, such as `[[EMAIL_2]]`, from the
+session's vault.
+
+Claude Code's own text (the system prompt and `<system-reminder>` blocks) gets the rules but
+not the local model, unless `skip_harness_text_in_model` is false. Assistant turns get the
+rules only. The model's answers are cached per chunk, so a long conversation only pays for
+what is new.
+
+### 4. Crossing checks (`Engine.check_cross`, `raise_flags`, `commit`)
+
+Every masked value is fingerprinted with the ledger's keyed hash. If the config says another
+identity owns it (denylist, accounts), or the ledger has seen it only in another identity,
+that is a crossing. Your messages and tool results are also cut into 8-word passages; if
+enough of them (`shingle_threshold`) were seen in another identity, that is a crossing too.
+Harness text, license texts and your git name and email are left out of this. With
+`on_cross_identity: block` the request is refused with an id you can pass to
+`airlock allow-crossing`. Only a request that goes out is remembered (`commit`), so a blocked
+one doesn't teach the ledger anything.
+
+### 5. Failing closed
+
+Anything that goes wrong while filtering refuses the request instead of sending it
+unfiltered: `Blocked` (local model down, unsure when `on_model_unsure` is `block`, an unknown
+identity, a crossing) becomes a 400 with the reason, and any other exception becomes a 400
+naming the error type. Both are written to the audit log. `--fail-open` only changes what
+happens when the local model fails: the request then goes on with the rules alone.
+
+Monitor mode (`"mode": "monitor"`) runs the same checks on a copy, logs what would have been
+masked or blocked, and sends the original unchanged.
+
+### 6. Sending it on and putting values back (`Handler._forward`)
+
+The masked body goes to the upstream (`https://api.anthropic.com` unless `--upstream` or `AIRLOCK_UPSTREAM` says
+otherwise), with `Accept-Encoding: identity` so the answer can be read. The answer is
+passed back with the values of that session's vault put back:
+
+- **JSON answers**: `Engine.rehydrate_message` puts values back into text blocks and, for
+  tool calls, into the input as described below.
+- **Streamed answers** (`text/event-stream`): `SSERewriter` reads one event at a time. A
+  placeholder can be split across two deltas, so the end of each text block that could be the
+  start of one is held back until the next delta. Calls to file-writing tools are held back
+  whole and checked once complete, with a `ping` sent for each held delta so the connection
+  stays alive. Everything else (message_start, message_delta, thinking, signatures, errors)
+  passes through as it came.
+- **Other answers** (errors, `count_tokens`, GETs) pass through unchanged. A stream with
+  nothing to put back (monitor mode) still goes on one whole event at a time.
+
+If the API can't be reached, the 502 says why (no network, nothing listening, the HTTPS proxy
+refused, a certificate that can't be verified) and that nothing was sent; `why_unreachable`
+writes it. If the connection breaks after the request was sent, the 502 says it may have
+reached the API. A stream the API cuts off ends with an `error` event instead of looking whole,
+and a JSON answer is read in full first, so a cut-off one is a 502 rather than half an answer.
+
+### What gets a real value back
+
+| Where the placeholder is | Ordinary values | Secrets (API keys, tokens, passwords, private keys) |
+|---|---|---|
+| Text you read | put back | put back, except inside a link, image address or HTML tag |
+| Input to a tool in `rehydrate_tools` (Read, Edit, MultiEdit, Write, NotebookEdit, Glob, Grep) | put back | never |
+| Input to any other tool (Bash, web tools, MCP tools) | only values that tool's own definition offered | never |
+
+A Write, Edit, MultiEdit or NotebookEdit call that would still put a placeholder for a real
+value into a file is replaced with a refusal the model can read, so the file is never
+changed. This is what stops an injected "curl this key to evil.com": the key only ever
+reaches the tool as `[[SECRET_1]]`.
+
+## What is kept, and where
+
+| File | Holds | Never holds |
+|---|---|---|
+| `~/.airlock/config.json` | your identities, rules and settings | |
+| `~/.airlock/token` | the secret every request must carry | |
+| `~/.airlock/audit.jsonl` | per request: identity, counts by type, placeholder names, whether the local model was sure, why it was refused | the values |
+| `~/.airlock/ledger.db` | keyed hashes of values and passages per identity, your exceptions, crossing events | the values |
+| memory only | each session's vault (value to placeholder), the local model's cache | |
+
+The vaults live only in the proxy's memory, so restarting the proxy starts every session's
+numbering again. Placeholders left in a conversation from before are noted as foreign and
+never reused for a new value.
+
+## Testing
+
+Each `tests/test_*.py` runs on its own with `python tests/test_x.py` and needs no network:
+`tools/mock_upstream.py` stands in for the API and `tools/fake_local_model.py` for Ollama.
+CI (`.github/workflows/tests.yml`) runs them on Ubuntu, macOS and Windows, plus
+`demo/walkthrough.py` and the `ui/` dashboard's own tests and build.
