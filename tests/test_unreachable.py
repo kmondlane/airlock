@@ -125,6 +125,28 @@ class CantConnect(unittest.TestCase):
             why = why_unreachable(socket.gaierror(-2, "Name or service not known"), "https://api.anthropic.com")
         self.assertEqual(why, "couldn't look up api.anthropic.com: is this computer online?")
 
+    def test_https_proxy_password_is_never_shown(self):
+        # a proxy URL can carry a user name and password: the message names only the host and port
+        with https_proxy("http://alice:s3cret-pass@proxy.corp.example:3128"):
+            for e in (OSError("Tunnel connection failed: 407 Proxy Authentication Required"),
+                      ConnectionRefusedError(111, "Connection refused"), socket.timeout("timed out"),
+                      socket.gaierror(-2, "Name or service not known")):
+                why = why_unreachable(e, "https://api.anthropic.com")
+                self.assertNotIn("s3cret-pass", why)
+                self.assertNotIn("alice", why)
+            self.assertIn("proxy.corp.example:3128",
+                          why_unreachable(ConnectionRefusedError(111, "refused"), "https://api.anthropic.com"))
+
+    def test_https_proxy_setting_that_cant_be_read(self):
+        # a port that isn't a number: a clear 502, not a dropped connection
+        with https_proxy("http://proxy.corp.example:notaport"):
+            px = proxy_to("https://api.anthropic.com")
+            status, body = post(px)
+        self.assertEqual(status, 502)
+        msg = json.loads(body)["error"]["message"]
+        self.assertIn("HTTPS_PROXY", msg)
+        self.assertIn("Nothing was sent", msg)
+
     def test_https_proxy_is_named(self):
         with https_proxy("http://proxy.corp.example:3128"):
             why = why_unreachable(OSError("Tunnel connection failed: 407 Proxy Authentication Required"),
@@ -153,6 +175,23 @@ class CutOff(unittest.TestCase):
         self.assertEqual(accumulate(body)[0]["text"], "Hello")
         for _, d in evs[:-1]:
             json.loads(d)
+
+    def test_stream_dropped_mid_event_in_monitor_mode(self):
+        # monitor mode sends answers on without putting anything back: the error event must still
+        # stand on its own, not run into the half event before it
+        Upstream.how = "drop"
+        e = engine()
+        e.cfg.raw["mode"] = "monitor"
+        px = serve(make_handler(e, f"http://127.0.0.1:{serve(Upstream).server_port}", None, TOKEN))
+        status, body = post(px)
+        self.assertEqual(status, 200)
+        evs = events(body)
+        name, data = evs[-1]
+        self.assertEqual(name, "error")
+        self.assertIn("before its answer was complete", json.loads(data)["error"]["message"])
+        for _, d in evs[:-1]:
+            json.loads(d)
+        self.assertEqual(accumulate(body)[0]["text"], "Hello")
 
     def test_json_answer_cut_off_is_a_502(self):
         Upstream.how = "json-cut"
