@@ -43,6 +43,8 @@ jobs:
           python tests/test_unreachable.py
       - name: Offline end-to-end tests
         run: python tests/test_e2e.py
+      - name: Speed on big requests
+        run: python tests/test_performance.py
       - name: Demo walkthrough runs clean
         run: python demo/walkthrough.py
       - name: Launcher smoke test (Windows)

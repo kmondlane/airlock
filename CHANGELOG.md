@@ -12,6 +12,7 @@ New
 - Each session gets its own placeholders, so one session can't be shown another's values. What one session found is still masked in all of them.
 - `airlock allow-crossing ID` (and `--list`, `--remove`): exceptions to crossings, stored as hashes. Block messages give the id.
 - Tool definitions, MCP servers' included, are masked. A value a tool offers as a choice is put back only into calls to that tool, and never a secret. airlock warns when a tool's or field's name holds a private value.
+- Big requests are masked faster: choosing between overlapping finds no longer compares each with every other, which took seconds on a long session's request.
 
 Safer
 - Write, Edit, MultiEdit and NotebookEdit calls that still hold a secret's placeholder are refused, with the reason given to the model, so a placeholder never lands in your files.
