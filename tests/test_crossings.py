@@ -96,6 +96,15 @@ class NotACrossing(Base):
 
 
 class StillACrossing(Base):
+    def test_a_secret_crossing_shows_none_of_the_secret(self):
+        key = "sk-ant-api03-" + "Zq8RtW2" * 8
+        self.assertIsNone(self.send("work", f"deploy with {key}"))
+        reason = self.send("personal", f"try {key} here")
+        self.assertIsNotNone(reason, "a key seen in work and then in personal is a crossing")
+        shown = reason + "\n".join(self.logged) + json.dumps(self.e.ledger.events(), default=str)
+        for piece in (key[:2] + "...", key[:6], key[-6:]):
+            self.assertNotIn(piece, shown)
+
     def test_details_and_passages(self):
         for text in (MAIL, NOTE, "Author: Dana Wu <dana.w@client.example>"):
             self.engine()

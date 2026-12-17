@@ -122,8 +122,12 @@ def system_part(text: str) -> str:
     return _blank(text[:at]) + chat_part(text[at:])
 
 
-def preview(value: str) -> str:
-    """Enough to recognise a value. ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk)."""
+def preview(value: str, typ: str | None = None) -> str:
+    """Enough to recognise a value. ASCII only, so it prints on any console (cp1252 showed the ellipsis as junk).
+
+    Never any of a secret: previews end up in the ledger, the dashboard, desktop alerts and the console."""
+    if typ in detect.SECRET_TYPES:
+        return "..."
     return (value[:2] + "..." + value[-1:] if len(value) > 4 else "...").encode("ascii", "replace").decode()
 
 
@@ -605,7 +609,7 @@ class Engine:
                 others = [] if fp in self.yours or self.ledger.is_allowed(fp) else self.ledger.entity_owners(fp, me)
             for other in others:
                 hits.append({"kind": "detail", "from": other, "to": me, "type": f.type, "fp": fp, "id": fix,
-                             "detail": f"{f.type} '{preview(f.value)}' belongs to {other}" + (f" (id {fix})" if fix else "")})
+                             "detail": f"{f.type} '{preview(f.value, f.type)}' belongs to {other}" + (f" (id {fix})" if fix else "")})
             ctx.pending_entities.append((fp, f.type))
         hs = set()
         for t in ctx.texts_for_shingles:
