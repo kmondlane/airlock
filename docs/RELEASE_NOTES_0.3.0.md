@@ -34,6 +34,7 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
 - `ui/` is a local dashboard (T3 stack) on 127.0.0.1:8790: proxy and local-model status, the
   request feed, crossings, identities and policy, start and stop the proxy, load the model,
   import note-taker exports. It never shows a private value. Needs Node 22.5+; see `ui/README.md`.
+  It runs on Next.js 16 and zod 4, and `npm audit` finds no known vulnerabilities in it.
   The simpler `airlock dashboard` still works without Node.
 
 **Harder to leak**
@@ -63,8 +64,6 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   Windows, and Ollama with qwen2.5:3b on Windows. Not yet tested end to end against real
   Anthropic responses.
 - Files written by shell commands or MCP servers aren't checked for leftover placeholders.
-- The dashboard's dependencies (Next.js 15, zod 3) have published advisories whose fixes need
-  major upgrades; the dashboard only answers on 127.0.0.1.
 
 ## License
 
