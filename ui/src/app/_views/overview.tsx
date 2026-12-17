@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { useStatus } from "~/app/_components/shell";
-import { modelState, proxyNote } from "~/app/_components/states";
+import { modelState, proxyNote, requestOutcome } from "~/app/_components/states";
 import {
   Badge,
   Button,
@@ -73,12 +73,17 @@ function ProxyCell({ s, stale }: { s: Status; stale: boolean }) {
         <Power className="size-3.5" /> Proxy
       </div>
       <div className="flex items-center gap-2.5">
-        <Dot tone={stale ? "idle" : p.up ? "ok" : "danger"} pulse={p.up && !stale} />
-        <span className="text-[17px] font-semibold">{p.up ? "Running" : "Stopped"}</span>
+        <Dot
+          tone={stale ? "idle" : p.foreign ? "warn" : !p.up ? "danger" : p.running?.mode === "monitor" ? "warn" : "ok"}
+          pulse={p.up && !p.foreign && !stale}
+        />
+        <span className="text-[17px] font-semibold">
+          {p.foreign ? "Port in use" : !p.up ? "Stopped" : p.running?.mode === "monitor" ? "Monitoring" : "Running"}
+        </span>
         <span className="font-mono text-[12px] text-faint">127.0.0.1:{p.port}</span>
       </div>
       <p className="text-[12px] text-muted">
-        {proxyNote({ ...p, root: s.root }, p.startedAt ? ago(p.startedAt, now) : "")}
+        {proxyNote({ ...p, root: s.root, mode: p.running?.mode ?? null }, p.startedAt ? ago(p.startedAt, now) : "")}
       </p>
       <div className="mt-auto flex flex-wrap gap-2">
         {!p.up && !p.canStart && <CopyLine text={`${s.launcher} serve --port ${p.port}`} />}
@@ -87,7 +92,7 @@ function ProxyCell({ s, stale }: { s: Status; stale: boolean }) {
             Start proxy
           </Button>
         )}
-        {p.up && p.managed && (
+        {p.up && !p.foreign && p.managed && (
           <>
             <Button icon={<RotateCw className="size-3.5" />} busy={restart.isPending} onClick={() => restart.mutate()}>
               Restart
@@ -114,15 +119,17 @@ function ModelCell({ s }: { s: Status }) {
   });
   const lm = s.ollama;
   const loaded = lm.loaded.some((m) => m.name === lm.model || m.name === `${lm.model}:latest`);
-  const off = !s.policy.localModel;
+  const enabled = s.proxy.running?.localModel ?? s.policy.localModel;
+  const off = !enabled;
   const { tone, state, note, command } = modelState({
-    enabled: s.policy.localModel,
+    enabled,
     up: lm.up,
     hasModel: lm.hasModel,
     loaded,
     model: lm.model,
     base: lm.base,
-    failClosed: s.policy.failClosed,
+    failClosed: s.proxy.running?.failClosed ?? s.policy.failClosed,
+    monitor: s.proxy.running?.mode === "monitor",
   });
   return (
     <div className="flex flex-col gap-3 p-4">
@@ -158,8 +165,11 @@ function ModelCell({ s }: { s: Status }) {
 }
 
 function PolicyCell({ s }: { s: Status }) {
+  const monitor = s.proxy.running?.mode === "monitor";
   const rows: [boolean, string, string][] = [
-    [s.policy.failClosed, "Fails closed", "Fails open: sends with rules only if the model fails"],
+    ...(monitor ? ([[false, "", "Monitor mode: nothing is masked or blocked"]] as [boolean, string, string][]) : []),
+    // what the running proxy does (serve --fail-open overrides the file), else what the file says
+    [s.proxy.running?.failClosed ?? s.policy.failClosed, "Fails closed", "Fails open: sends with rules only if the model fails"],
     [s.policy.onCross === "block", "Blocks crossings", "Only warns on crossings"],
     [!s.policy.allowImages, "Withholds images and PDFs", "Sends images and PDFs unchecked"],
   ];
@@ -175,7 +185,7 @@ function PolicyCell({ s }: { s: Status }) {
       )}
       <ul className={cx("flex flex-col gap-2", s.configError && "opacity-60")}>
         {rows.map(([good, yes, no]) => (
-          <li key={yes} className="flex items-center gap-2 text-[13px]">
+          <li key={yes || no} className="flex items-center gap-2 text-[13px]">
             <Dot tone={good ? "ok" : "warn"} />
             <span className={good ? "text-text" : "text-warn"}>{good ? yes : no}</span>
           </li>
@@ -310,10 +320,10 @@ function RecentRequests({ o }: { o: Overview }) {
               </span>
               <Identity name={r.identity} className="text-[12px]" />
               <span className="flex min-w-0 items-center justify-between gap-3">
-                {r.blocked ? (
-                  <span className="flex min-w-0 items-center gap-2" title={r.blocked}>
-                    <Badge tone="danger">Blocked</Badge>
-                    <span className="truncate text-muted">{r.blocked.replace(/^airlock[^:]*:\s*/, "")}</span>
+                {r.blocked || r.wouldBlock ? (
+                  <span className="flex min-w-0 items-center gap-2" title={r.blocked ?? r.wouldBlock ?? ""}>
+                    <Badge tone={requestOutcome(r).tone}>{requestOutcome(r).label}</Badge>
+                    <span className="truncate text-muted">{(r.blocked ?? r.wouldBlock ?? "").replace(/^airlock[^:]*:\s*/, "")}</span>
                   </span>
                 ) : (
                   <TypeCounts counts={r.redacted} max={3} />

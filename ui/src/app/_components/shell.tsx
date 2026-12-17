@@ -62,13 +62,14 @@ function SidebarStatus() {
   const lm = data.ollama;
   const loaded = lm.loaded.some((m) => m.name === lm.model || m.name === `${lm.model}:latest`);
   const model = modelState({
-    enabled: data.policy.localModel,
+    enabled: data.proxy.running?.localModel ?? data.policy.localModel,
     up: lm.up,
     hasModel: lm.hasModel,
     loaded,
     model: lm.model,
     base: lm.base,
-    failClosed: data.policy.failClosed,
+    failClosed: data.proxy.running?.failClosed ?? data.policy.failClosed,
+    monitor: data.proxy.running?.mode === "monitor",
   });
   return (
     <>

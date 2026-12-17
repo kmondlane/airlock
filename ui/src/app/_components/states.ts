@@ -13,6 +13,8 @@ export type ModelInput = {
   model: string;
   base: string;
   failClosed: boolean;
+  /** the running proxy is in monitor mode: requests go out unchanged whatever the model does */
+  monitor?: boolean;
 };
 
 export type ModelState = {
@@ -41,9 +43,11 @@ export function modelState(m: ModelInput): ModelState {
       tone: "danger",
       state: "Unreachable",
       short: "Ollama not running",
-      note: m.failClosed
-        ? `Ollama isn't answering at ${m.base}, so every request is refused until it is. Start the Ollama app, or run the command below.`
-        : `Ollama isn't answering at ${m.base}, so requests go out with rules only (the policy fails open). Start the Ollama app, or run the command below.`,
+      note: m.monitor
+        ? `Ollama isn't answering at ${m.base}. In monitor mode requests still go out unchanged, but the log can't show what the model would catch. Start the Ollama app, or run the command below.`
+        : m.failClosed
+          ? `Ollama isn't answering at ${m.base}, so every request is refused until it is. Start the Ollama app, or run the command below.`
+          : `Ollama isn't answering at ${m.base}, so requests go out with rules only (the policy fails open). Start the Ollama app, or run the command below.`,
       command: "ollama serve",
     };
   if (!m.hasModel)
@@ -51,9 +55,11 @@ export function modelState(m: ModelInput): ModelState {
       tone: "warn",
       state: "Not installed",
       short: `${m.model} not installed`,
-      note: m.failClosed
-        ? "Ollama is running but the model isn't downloaded, so every request is refused until it is."
-        : "Ollama is running but the model isn't downloaded, so requests go out with rules only.",
+      note: m.monitor
+        ? "Ollama is running but the model isn't downloaded. In monitor mode requests still go out unchanged."
+        : m.failClosed
+          ? "Ollama is running but the model isn't downloaded, so every request is refused until it is."
+          : "Ollama is running but the model isn't downloaded, so requests go out with rules only.",
       command: `ollama pull ${m.model}`,
     };
   if (m.loaded)
@@ -73,10 +79,22 @@ export function modelState(m: ModelInput): ModelState {
   };
 }
 
-export type ProxyInput = { up: boolean; managed: boolean; canStart: boolean; root: string };
+export type ProxyInput = {
+  up: boolean;
+  managed: boolean;
+  canStart: boolean;
+  root: string;
+  port?: number;
+  foreign?: boolean;
+  mode?: "enforce" | "monitor" | null;
+};
 
 /** The sentence under the proxy's state. */
 export function proxyNote(p: ProxyInput, started: string): string {
+  if (p.foreign)
+    return `Something that isn't airlock (or is an older airlock) is listening on port ${p.port ?? 8787}. Close that program, or run airlock on another port (serve --port N, and AIRLOCK_PORT=N for this dashboard).`;
+  if (p.up && p.mode === "monitor")
+    return 'Monitor mode: requests go out unchanged, and airlock only logs what it would have masked or blocked. To protect requests, restart it in enforce mode: no --monitor flag, and "mode": "enforce" in config.json.';
   if (p.up)
     return p.managed
       ? `Started from this dashboard${started ? ` ${started}` : ""}.`
@@ -84,4 +102,33 @@ export function proxyNote(p: ProxyInput, started: string): string {
   if (!p.canStart)
     return `The dashboard can't start it: there is no airlock package at ${p.root}. Set AIRLOCK_ROOT to the airlock folder and restart the dashboard, or start the proxy yourself with the command below.`;
   return "Claude Code sessions routed through airlock can't reach Anthropic until it runs. Nothing is sent unfiltered.";
+}
+
+export type RequestInput = {
+  blocked: string | null;
+  monitor: boolean;
+  wouldBlock: string | null;
+  localModel: boolean;
+  localModelStatus: string | null;
+};
+
+/** How one audit-log entry reads in the request lists. */
+export function requestOutcome(r: RequestInput): { label: string; tone: Tone; sentAs: string; checkedBy: string } {
+  const checkedBy =
+    r.localModelStatus === "unsure"
+      ? "Rules and the local model, which was unsure"
+      : r.localModelStatus === "failed"
+        ? "Rules only: the local model failed"
+        : r.localModel || r.localModelStatus === "ok"
+          ? "Rules and the local model"
+          : "Rules only";
+  if (r.blocked) return { label: "Blocked", tone: "danger", sentAs: "Not sent", checkedBy };
+  if (r.monitor)
+    return {
+      label: r.wouldBlock ? "Would block" : "Sent unchanged",
+      tone: "warn",
+      sentAs: "Would have been sent as",
+      checkedBy,
+    };
+  return { label: "Sent", tone: "ok", sentAs: "Sent as", checkedBy };
 }
