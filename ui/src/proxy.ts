@@ -12,7 +12,7 @@ function hostname(host: string | null) {
   return host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0]!;
 }
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const host = req.headers.get("host");
   if (!LOOPBACK.has(hostname(host).toLowerCase())) {
     return new NextResponse("airlock dashboard: local access only", { status: 403 });
