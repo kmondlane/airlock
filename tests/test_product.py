@@ -246,6 +246,50 @@ class RunStartsProxy(Base):
         self.assertIn("nothing listening", out.stderr)
 
 
+class CliMessages(Base):
+    """Common mistakes end in one sentence that says what to do, never a traceback."""
+
+    def check(self, out, *expect):
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("Traceback", out.stderr)
+        for e in expect:
+            self.assertIn(e, out.stderr)
+
+    def test_missing_files(self):
+        missing = str(self.tmp / "nope.txt")
+        self.check(self.airlock("scan", "--no-llm", missing), "can't read", "no such file")
+        self.check(self.airlock("ingest", "--identity", "work", missing), "no such file")
+        self.assertFalse((self.tmp / "home" / "ledger.db").exists(), "nothing ingested before the check")
+        self.check(self.airlock("ingest", "--identity", "work", str(self.tmp)), "is a folder", "airlock watch")
+        self.check(self.airlock("allow-crossing", "--file", missing), "no such file")
+
+    def test_watch_needs_a_folder(self):
+        self.check(self.airlock("watch", "--identity", "work", str(self.tmp / "nowhere")), "isn't a folder")
+
+    def test_busy_proxy_port(self):
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        try:
+            port = str(busy.getsockname()[1])
+            self.check(self.airlock("serve", "--no-llm", "--port", port), "already in use", "--port")
+        finally:
+            busy.close()
+
+    def test_run_with_a_command_that_isnt_installed(self):
+        port = free_port()
+        out = self.airlock("run", "--port", str(port), "--identity", "work", "--", "airlock-no-such-command")
+        self.check(out, "wasn't found", "PATH")
+
+    def test_ask_without_an_api_key(self):
+        self.env.pop("ANTHROPIC_API_KEY", None)
+        self.check(self.airlock("ask", "a question", "--yes"), "ANTHROPIC_API_KEY", "nothing has been sent")
+
+    def test_report_days_read_naturally(self):
+        out = self.airlock("report")
+        self.assertIn("Crossings in the last 7 day(s): 0", out.stdout, out.stderr)
+
+
 class Version(Base):
     def test_version(self):
         from airlock import __version__
