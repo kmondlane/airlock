@@ -100,12 +100,17 @@ def proxy_state(port: int) -> dict:
     """What listens on the proxy port: nothing, airlock (with its mode) or something else.
     Asks /airlock/health, which needs no token and holds nothing private."""
     import http.client
+    import socket
+    try:  # on Windows a refused connection can take a couple of seconds, and ends in a timeout
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+    except OSError:
+        return {"port": port, "up": False}
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1.5)
+    conn.sock = sock
+    sock.settimeout(1.5)
     try:
         conn.request("GET", "/airlock/health")
         out = json.loads(conn.getresponse().read(10_000))
-    except ConnectionRefusedError:
-        return {"port": port, "up": False}
     except (OSError, ValueError, http.client.HTTPException):
         return {"port": port, "up": True, "airlock": False}
     finally:
