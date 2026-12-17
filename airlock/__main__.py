@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import re
 import socket
@@ -54,13 +55,52 @@ def _engine(args, need_model: bool) -> Engine:
 
 
 def _read(p: Path) -> str:
-    return p.read_text(encoding="utf-8", errors="ignore")
+    try:
+        return p.read_text(encoding="utf-8", errors="ignore")
+    except OSError as e:
+        sys.exit(f"airlock: can't read {p}: {_why(e)}")
+
+
+def _why(e: OSError) -> str:
+    if isinstance(e, FileNotFoundError):
+        return "there is no such file"
+    if isinstance(e, IsADirectoryError):
+        return "it is a folder; give the files inside it"
+    if isinstance(e, PermissionError):
+        return "permission denied"
+    return e.strerror or str(e)
+
+
+def _check_files(files: list[str], folder_hint: str = "") -> None:
+    """Fail before doing anything if a file can't be read, so nothing is half done."""
+    for f in files:
+        p = Path(f)
+        if p.is_dir():
+            sys.exit(f"airlock: {f} is a folder; give the files inside it{folder_hint}")
+        if not p.is_file():
+            sys.exit(f"airlock: can't read {f}: there is no such file")
+
+
+_PORT_BUSY = (errno.EADDRINUSE, 10048)  # 10048: WSAEADDRINUSE on Windows
+
+
+def _port_busy(port: int) -> str:
+    return (f"airlock: port {port} is already in use. If airlock is already running there, you don't need "
+            f"another one (airlock doctor --port {port} checks it). Otherwise pick a free port: "
+            f"airlock serve --port N, then airlock run --port N.")
 
 
 def cmd_serve(args):
     from .proxy import serve
+    if args.host in ("127.0.0.1", "localhost") and _listening(args.port):
+        sys.exit(_port_busy(args.port))
     eng = _engine(args, need_model=True)
-    serve(eng, args.host, args.port, args.upstream, cfgmod.proxy_token(cfgmod.HOME), args.dump_dir)
+    try:
+        serve(eng, args.host, args.port, args.upstream, cfgmod.proxy_token(cfgmod.HOME), args.dump_dir)
+    except OSError as e:
+        if e.errno in _PORT_BUSY or getattr(e, "winerror", None) in _PORT_BUSY:
+            sys.exit(_port_busy(args.port))
+        raise
 
 
 def _listening(port: int) -> bool:
@@ -167,6 +207,7 @@ def cmd_allow(args):
 
 
 def cmd_scan(args):
+    _check_files(args.files)
     eng = _engine(args, need_model=not args.no_llm)
     for f in args.files:
         ctx = Ctx(identity=args.identity or eng.cfg.default_identity)
@@ -187,6 +228,7 @@ def _ingest_one(eng: Engine, path: Path, identity: str, source: str, use_llm: bo
 
 
 def cmd_ingest(args):
+    _check_files(args.files, " (or keep watching it: airlock watch FOLDER)")
     eng = _engine(args, need_model=args.llm)
     eng.cfg.raw["on_cross_identity"] = "warn"
     total = 0
@@ -194,13 +236,16 @@ def cmd_ingest(args):
         hits = _ingest_one(eng, Path(f), args.identity, args.source, eng.lm is not None)
         total += len(hits)
         print(f"{f}: {'%d cross-identity flag(s)' % len(hits) if hits else 'clean'}")
-    print(f"ingested {len(args.files)} file(s) as {args.identity}; {total} flag(s). See: python3 -m airlock report")
+    print(f"ingested {len(args.files)} file(s) as {args.identity}; {total} flag(s). See: airlock report")
 
 
 def cmd_watch(args):
+    root, seen = Path(args.dir).expanduser(), {}
+    if not root.is_dir():
+        sys.exit(f"airlock watch: {root} isn't a folder. Give the folder your note taker saves its exports to"
+                 + (" (for one file, use: airlock ingest FILE)" if root.is_file() else "") + ".")
     eng = _engine(args, need_model=args.llm)
     eng.cfg.raw["on_cross_identity"] = "warn"
-    root, seen = Path(args.dir).expanduser(), {}
     print(f"airlock: watching {root} as {args.identity} ({args.source}); Ctrl-C to stop", file=sys.stderr)
     while True:
         for p in sorted(root.rglob("*")):
@@ -275,7 +320,7 @@ def cmd_report(args):
     print()
     ev = eng.ledger.events(since)
     shared = eng.ledger.shared_entities()
-    print(f"Cross-identity flags in the last {args.days} day(s): {len(ev)}")
+    print(f"Crossings in the last {args.days:g} day(s): {len(ev)}")
     for e in ev:
         t = datetime.fromtimestamp(e["ts"]).strftime("%m-%d %H:%M")
         print(f"  {t}  {e['from_identity']:>9} -> {e['to_identity']:<9} via {e['via']:<28} "
@@ -289,6 +334,10 @@ def cmd_report(args):
 
 def cmd_ask(args):
     from . import ask
+    _check_files(args.files)
+    if not os.environ.get("ANTHROPIC_API_KEY"):  # say so before the local model spends a minute on it
+        sys.exit("airlock ask: set ANTHROPIC_API_KEY in this terminal first. ask calls the API directly; "
+                 "nothing has been sent.")
     eng = _engine(args, need_model=True)
     ask.run(eng, args.question, args.files, args.upstream, args.model, args.yes)
 

@@ -38,7 +38,8 @@ def _local_chat(engine: Engine, system: str, user: str) -> str:
 def _cloud(question: str, upstream: str, model: str) -> str:
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
-        sys.exit("airlock ask: set ANTHROPIC_API_KEY")
+        sys.exit("airlock ask: set ANTHROPIC_API_KEY in this terminal first. ask calls the API directly; "
+                 "nothing has been sent.")
     body = json.dumps({"model": model, "max_tokens": 1500,
                        "messages": [{"role": "user", "content": question}]}).encode()
     req = urllib.request.Request(upstream.rstrip("/") + "/v1/messages", data=body, headers={
@@ -50,7 +51,8 @@ def _cloud(question: str, upstream: str, model: str) -> str:
 
 def run(engine: Engine, question: str, files: list[str], upstream: str, model: str, yes: bool) -> None:
     if engine.lm is None:
-        sys.exit("airlock ask needs the local model (Ollama). It is what writes the small question.")
+        sys.exit("airlock ask needs the local model (Ollama): it is what writes the small question. Turn on "
+                 "local_model in config.json and start Ollama; airlock doctor checks both.")
     context = "\n\n".join(f"--- {f}\n{Path(f).read_text(encoding='utf-8', errors='ignore')}" for f in files)
     try:
         small = _local_chat(engine, _MINIMIZE, f"QUESTION:\n{question}\n\nPRIVATE CONTEXT:\n{context}")
