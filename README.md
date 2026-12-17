@@ -268,8 +268,8 @@ Does not protect against:
 
 Tested here: real Claude Code 2.1 runs through the proxy against a mock API (masking,
 identity routing, blocking), plus the offline suite on Linux, macOS and Windows. A first run
-with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0 and not yet re-run
-with real Ollama. Real Anthropic responses haven't been tested. Run `airlock doctor` and try
+with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0; a
+re-run passed apart from a test port clash, fixed since. Real Anthropic responses haven't been tested. Run `airlock doctor` and try
 both before you demo.
 
 ## Layout
