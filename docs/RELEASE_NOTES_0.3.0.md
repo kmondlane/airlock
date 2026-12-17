@@ -36,6 +36,22 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   import note-taker exports. It never shows a private value. Needs Node 22.5+; see `ui/README.md`.
   It runs on Next.js 16 and zod 4, and `npm audit` finds no known vulnerabilities in it.
   The simpler `airlock dashboard` still works without Node.
+- The dashboards tell you what's really going on. In `ui/`, monitor mode reads "Monitoring" and
+  each request reads "Would block" or "Sent unchanged", with what enforce mode would have done.
+  It goes by the running proxy's own settings, not config.json, so a down local model is only
+  said to refuse requests when the proxy fails closed. `airlock dashboard` now says when the
+  proxy isn't running, is in monitor mode, or another program holds its port, with the command
+  that fixes each.
+
+**Clearer when something goes wrong**
+- When the API can't be reached, the error says why (no network, nothing listening, the HTTPS
+  proxy refused, a certificate that can't be verified) and that nothing was sent.
+- A stream the API cuts off ends with an `error` event instead of looking like a whole answer,
+  and a cut-off non-streamed answer is a 502.
+- When the local model fails, the refusal says whether it isn't running, the model isn't pulled,
+  it was too slow or its reply was unreadable, and what to do.
+- The commands answer a missing file, a busy port, a command that isn't on PATH or a missing
+  `ANTHROPIC_API_KEY` with one sentence and a next step instead of a traceback.
 
 **Harder to leak**
 - Each session has its own placeholders, so a session can't be handed another session's values.
@@ -49,11 +65,22 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   shape, and it is always called directly, never through a system proxy.
 - A request the proxy can't size is refused rather than answered unchecked, and a secret that
   crosses identities never shows any of its characters in logs, alerts or the dashboard.
+- A user name and password in `HTTPS_PROXY` never appear in error messages.
 
 **Fewer false alarms**
 - License texts, your git author name and Claude's commit trailer don't count as crossings,
   and installed copies now ship the license texts this depends on.
 - Code like `token = response.data.accessToken` is no longer masked.
+
+**Faster on long sessions**
+- Choosing between overlapping finds no longer compares each with every other, which took most
+  of the masking time on a long session's request. In the measurement behind the change, one
+  large turn went from 2.5 s to 1.1 s.
+
+**Docs and tests**
+- `docs/ARCHITECTURE.md` follows one request through the code and lists what is kept where.
+- Put-back is tested against Anthropic's published example answers (text, tool calls, thinking,
+  web search, error events), which also removed a stray blank line at the end of every stream.
 
 ## Known limits
 
@@ -61,8 +88,9 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   the local model catches the rest, and text it reads can try to talk it out of masking. Put
   what matters in `.env` files and the denylist, which are deterministic.
 - Tested with real Claude Code against a stand-in API, the offline suite on Linux, macOS and
-  Windows, and Ollama with qwen2.5:3b on Windows. Not yet tested end to end against real
-  Anthropic responses.
+  Windows, and Ollama with qwen2.5:3b on Windows. Answers in the shapes Anthropic documents are
+  tested offline against its published examples; a run against the live API hasn't been
+  recorded yet.
 - Files written by shell commands or MCP servers aren't checked for leftover placeholders.
 
 ## License

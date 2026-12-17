@@ -13,6 +13,9 @@ New
 - `airlock allow-crossing ID` (and `--list`, `--remove`): exceptions to crossings, stored as hashes. Block messages give the id.
 - Tool definitions, MCP servers' included, are masked. A value a tool offers as a choice is put back only into calls to that tool, and never a secret. airlock warns when a tool's or field's name holds a private value.
 - Big requests are masked faster: choosing between overlapping finds no longer compares each with every other, which took seconds on a long session's request.
+- The `ui/` dashboard shows monitor mode: the proxy reads "Monitoring", requests read "Would block" or "Sent unchanged", and each request says what enforce mode would have done. A port held by another program reads "Port in use", not "Running".
+- `airlock dashboard` checks the proxy (`--proxy-port`, default 8787, 0 to skip) and says when it isn't running, when another program holds its port, or when it only monitors, each with the command that fixes it. Before the first request it shows how to start one instead of empty tables.
+- `docs/ARCHITECTURE.md`: what each module does, one request from the token check to the streamed answer, what gets a real value back and what is kept on disk.
 
 Safer
 - Write, Edit, MultiEdit and NotebookEdit calls that still hold a secret's placeholder are refused, with the reason given to the model, so a placeholder never lands in your files.
@@ -24,6 +27,7 @@ Safer
 - License texts, your global git author and Claude's commit trailer don't count as crossings, and an installed copy now ships those license texts (#8).
 - A request body the proxy can't size (chunked, or a bad Content-Length) is refused with 411 instead of being answered unchecked (#9).
 - A secret that crosses identities shows only its type and id, never its first and last characters (#10).
+- The dashboard runs on Next.js 16, zod 4 and env-nextjs 0.13. `npm audit` listed 4 high and 1 moderate advisories in its production dependencies on the old versions and finds none now (#13).
 
 Fixes
 - The dashboard's Stop only stops a proxy it started, never another program that reused its process id.
@@ -31,6 +35,10 @@ Fixes
 - macOS: the proxy no longer waits up to half a minute on a reverse-DNS lookup before it listens.
 - When the API can't be reached, the error says why (no network, nothing listening, the HTTPS proxy refused, a certificate that can't be verified) and that nothing was sent. A stream the API cuts off now ends with an `error` event instead of looking like a whole answer, and a cut-off or unreadable non-streamed answer is a 502. A user name and password in `HTTPS_PROXY` are never shown, and an `HTTPS_PROXY` that isn't a usable address is a clear 502.
 - When the local model fails, the refusal says which case it is (not running, model not pulled, too slow, unreadable reply) and what to do.
+- The `ui/` dashboard goes by the running proxy's settings (mode, fail-closed, `--fail-open`, `--no-llm`) instead of config.json, so its cards can't disagree with what the proxy does. A down local model is said to refuse requests only when the proxy fails closed, with `ollama serve` to copy. When the dashboard can't start the proxy it says why, and when config.json can't be read the Policy card says its rows are defaults.
+- Neither dashboard calls a busy or slow airlock "another program", and on Windows a closed proxy port reads as stopped.
+- The commands say what's wrong in one sentence with a next step instead of a traceback: a missing file or a folder (`scan`, `ingest`, `ask`, `allow-crossing --file`), a busy port (`serve`, `dashboard`), a command that isn't on PATH (`run`), a missing `ANTHROPIC_API_KEY` (`ask`, before the local model runs). `ingest` checks every file before writing anything, `watch` refuses a folder that doesn't exist, and `report` says "Crossings" like both dashboards.
+- `airlock dashboard` has a `<main>` landmark, labelled table headers and a link to pause its 10-second refresh.
 - `tests/test_e2e.py` picks free ports and its own config, so it passes beside a running Ollama or airlock.
 - CI builds and tests the dashboard and runs Python 3.10 (#11).
 
