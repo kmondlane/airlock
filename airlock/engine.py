@@ -23,6 +23,7 @@ from .ledger import Ledger, append_audit
 PLACEHOLDER = re.compile(r"\[\[([A-Z]+)_(\d+)\]\]")
 # the whole rest of the line: Windows paths often contain spaces ("C:\\Users\\Alex Doe\\code")
 _CWD_SCAN_MESSAGES = 6
+_FIND = object()  # identity_for: look the folder up in the request
 _CWD = re.compile(r"(?:Primary )?[Ww]orking directory:[ \t]*([^\r\n]+?)[ \t\r]*$", re.M)
 # Claude Code's own lists. The local model is slow on them and says "unsure", which would refuse every
 # request. Everything else in <system-reminder> blocks can hold your words: CLAUDE.md, memory, commits.
@@ -440,7 +441,10 @@ class Engine:
                     break
         return m.group(1) if m else None
 
-    def identity_for(self, headers, body: dict, session: str = "", folder: str | None = None) -> str:
+    def identity_for(self, headers, body: dict, session: str = "", folder: "str | None | object" = _FIND) -> str:
+        """folder: what folder_of found, if the caller has it already; by default it is looked up here."""
+        if folder is _FIND:
+            folder = self.folder_of(body)
         h = headers.get("x-airlock-identity")
         if h is not None:
             try:

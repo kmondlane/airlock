@@ -107,7 +107,9 @@ class Demo:
                                                   "content": tool_text}]}]}
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120)
         c.request("POST", "/v1/messages", body=json.dumps(body),
-                  headers={"Content-Type": "application/json", "x-api-key": "demo"})
+                  headers={"Content-Type": "application/json", "x-api-key": "demo",
+                           # what `airlock run` adds: only sessions it started may use the proxy
+                           "x-airlock-token": (self.tmp / "home" / "token").read_text()})
         r = c.getresponse()
         out = r.status, r.read().decode()
         c.close()

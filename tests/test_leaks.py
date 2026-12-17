@@ -21,11 +21,11 @@ from airlock.engine import Blocked, Engine, SSERewriter, Vault  # noqa: E402
 KEY = "sk-ant-" + "Q7x" * 10
 
 
-def engine(lm=None):
+def engine(lm=None, **extra):
     tmp = Path(tempfile.mkdtemp(prefix="airlock-leaks-"))
     os.chdir(tmp)  # the engine also reads .env files from the current folder
     (tmp / "config.json").write_text(json.dumps({
-        "default_identity": "work", "identities": {"work": {}}, "local_model": {"enabled": False}}))
+        "default_identity": "work", "identities": {"work": {}}, "local_model": {"enabled": False}, **extra}))
     return Engine(config.load(str(tmp / "config.json")), tmp / "home", lm, log=lambda m: None)
 
 
@@ -73,9 +73,9 @@ def model(url):
 class StrictModelReplies(unittest.TestCase):
     TEXT = "ask Zelda Quimby about it"
 
-    def outcome(self, reply, text=TEXT):
+    def outcome(self, reply, text=TEXT, **extra):
         with Server(reply if isinstance(reply, str) else json.dumps(reply)) as s:
-            return sent(engine(model(s.url)), text)
+            return sent(engine(model(s.url), **extra), text)
 
     def test_malformed_replies_refuse_the_request(self):
         for reply in ("not json", "", "[]", "null", {}, {"unsure": False},
@@ -84,10 +84,15 @@ class StrictModelReplies(unittest.TestCase):
                       {"private": ["Zelda Quimby"], "unsure": False},
                       {"private": [{"name": "Zelda Quimby"}], "unsure": False},
                       {"private": [{"text": ["Zelda Quimby"]}], "unsure": False},
-                      {"private": []}, {"private": [], "unsure": "true"}, {"private": [], "unsure": None},
-                      {"private": [], "unsure": True}):
+                      {"private": []}, {"private": [], "unsure": "true"}, {"private": [], "unsure": None}):
             with self.subTest(reply=reply), self.assertRaises(Blocked):
                 self.outcome(reply)
+
+    def test_unsure_follows_on_model_unsure(self):
+        # a well-formed "unsure" is sent with what the rules found, unless on_model_unsure is "block"
+        self.assertEqual(self.outcome({"private": [], "unsure": True}), self.TEXT)
+        with self.assertRaises(Blocked):
+            self.outcome({"private": [], "unsure": True}, on_model_unsure="block")
 
     def test_good_replies_still_work(self):
         self.assertEqual(self.outcome({"private": [], "unsure": False}), self.TEXT)

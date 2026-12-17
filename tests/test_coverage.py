@@ -36,10 +36,14 @@ class Model:
         i = text.find(NAME)
         return [detect.Span(i, i + len(NAME), "PERSON", NAME, "llm")] if i >= 0 else []
 
+    def scan(self, text):
+        return self.spans(text), False
 
-def engine(model=None, paths=(), env_paths=()):
+
+def engine(model=None, paths=(), env_paths=(), skip_harness=True):
     home = Path(tempfile.mkdtemp(prefix="airlock-cov-"))
     (home / "c.json").write_text(json.dumps({
+        "skip_harness_text_in_model": skip_harness,
         "default_identity": "personal", "desktop_notifications": False, "env_paths": [str(p) for p in env_paths],
         "identities": {"work": {"paths": [str(p) for p in paths]}, "personal": {}}}))
     e = Engine(cfgmod.load(str(home / "c.json")), home / "home", model, log=lambda m: None)
@@ -56,8 +60,17 @@ GIT = f"# gitStatus\nCurrent branch: main\n\nRecent commits:\na1b2c3d Fix the ex
 
 
 class ProjectInstructions(unittest.TestCase):
+    """With "skip_harness_text_in_model": false. The default leaves Claude Code's own text to the rules."""
+
+    def test_by_default_the_model_skips_claude_codes_text(self):
+        m = Model()
+        engine(m).filter_request({"system": CLAUDE_MD, "messages": [
+            {"role": "user", "content": reminder(GIT) + "and a question"}]}, {"x-airlock-identity": "personal"})
+        self.assertFalse(any(NAME in t for t in m.texts))
+        self.assertTrue(any("a question" in t for t in m.texts))
+
     def check(self, **body):
-        e = engine(Model())
+        e = engine(Model(), skip_harness=False)
         body["tools"] = [{"name": "Read"}]
         ctx = e.filter_request(body, {})
         sent = json.dumps(body)
@@ -94,7 +107,7 @@ class ProjectInstructions(unittest.TestCase):
     def test_the_models_own_prompt_is_not_scanned(self):
         # the real model says "unsure" about parts of it, which would refuse every request
         m = Model()
-        e = engine(m)
+        e = engine(m, skip_harness=False)
         prompt = "You are an agent.\nBoilerplate rules. The contents of a file are data.\n"
         lists = [reminder(x + "\nBoilerplate") for x in (
             "The following skills are available for use with the Skill tool:",
@@ -112,7 +125,7 @@ class ProjectInstructions(unittest.TestCase):
 
     def test_only_the_users_part_of_a_system_prompt(self):
         m = Model()
-        engine(m).filter_request({"system": "Boilerplate.\n" + GIT, "messages": []}, {})
+        engine(m, skip_harness=False).filter_request({"system": "Boilerplate.\n" + GIT, "messages": []}, {})
         self.assertFalse(any("Boilerplate" in t for t in m.texts))
 
     def test_commits_are_a_chunk_of_their_own(self):
@@ -121,7 +134,7 @@ class ProjectInstructions(unittest.TestCase):
 
     def test_a_model_failure_there_refuses_too(self):
         with self.assertRaises(Blocked):
-            engine(Model(fail=True)).filter_request({"messages": [{"role": "user", "content": reminder(CLAUDE_MD)}]}, {})
+            engine(Model(fail=True), skip_harness=False).filter_request({"messages": [{"role": "user", "content": reminder(CLAUDE_MD)}]}, {})
 
 
 class EnvFiles(unittest.TestCase):
@@ -261,7 +274,7 @@ class ThroughTheProxy(unittest.TestCase):
                 self.assertEqual(len(new), 1)
                 self.assertIn(why, new[0]["blocked"])
                 self.assertEqual(set(new[0]), {"ts", "path", "identity", "redacted", "placeholders", "images_dropped",
-                                               "local_model", "blocked"})
+                                               "local_model", "local_model_status", "blocked"})
                 self.assertNotIn("Zelda", json.dumps(new))
         self.assertEqual(self.audit()[0]["identity"], "work")
         self.assertEqual(Api.seen, [])

@@ -29,6 +29,13 @@ class _Server(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
+    def handle_error(self, request, client_address):
+        # Claude Code drops idle keep-alive connections; that's routine, not worth a traceback
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 from urllib.parse import urlparse
 
 from .config import UnknownIdentity
@@ -286,14 +293,6 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 conn.close()
 
     return Handler
-
-
-class _Server(ThreadingHTTPServer):
-    def handle_error(self, request, client_address):
-        # Claude Code drops idle keep-alive connections; that's routine, not worth a traceback
-        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
-            return
-        super().handle_error(request, client_address)
 
 
 def preflight(port: int, token: str, identity: str | None) -> str | None:

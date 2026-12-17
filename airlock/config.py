@@ -138,15 +138,20 @@ def _merge(base: dict, extra: dict) -> dict:
 def load(path: str | None = None) -> Config:
     p = Path(path).expanduser() if path else HOME / "config.json"
     raw = dict(DEFAULT_CONFIG)
+    user: dict = {}
     if p.exists():
-        raw = _merge(DEFAULT_CONFIG, json.loads(p.read_text(encoding="utf-8-sig")))
+        user = json.loads(p.read_text(encoding="utf-8-sig"))
+        raw = _merge(DEFAULT_CONFIG, user)
     idents = {}
     for name, spec in raw["identities"].items():
         ident = Identity(name, **{k: v for k, v in spec.items() if k in ("paths", "denylist", "accounts")})
         # relative paths are taken from the folder you start airlock in
         ident.paths = [str(Path(x).expanduser().resolve()) for x in ident.paths]
         idents[name] = ident
-    if raw["default_identity"] not in idents:
+    if raw["default_identity"] not in idents and "default_identity" not in user:
+        # the built-in default needs no setup: it is an identity with no folders or lists of its own
+        idents[raw["default_identity"]] = Identity(raw["default_identity"])
+    if raw["default_identity"] not in idents:  # a name you wrote that isn't configured: likely a typo
         raise SystemExit(f"airlock: default_identity is {raw['default_identity']!r}, which is not one of the "
                          f"configured identities ({', '.join(sorted(idents)) or 'none'}). Fix it in {p}.")
     raw["env_paths"] = [str(Path(x).expanduser().resolve()) for x in raw.get("env_paths", [])]

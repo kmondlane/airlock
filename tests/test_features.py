@@ -140,7 +140,8 @@ class Monitor(Base):
                           "messages": [{"role": "user", "content": text}]})
         c = http.client.HTTPConnection("127.0.0.1", pp, timeout=20)
         c.request("POST", "/v1/messages", body=req,
-                  headers={"Content-Type": "application/json", "x-airlock-identity": "personal"})
+                  headers={"Content-Type": "application/json", "x-airlock-identity": "personal",
+                           "x-airlock-token": (home / "token").read_text()})
         r = c.getresponse()
         r.read()
         c.close()
