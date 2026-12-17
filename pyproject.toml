@@ -28,7 +28,7 @@ Source = "https://github.com/kmondlane/airlock"
 packages = ["airlock"]
 
 [tool.setuptools.package-data]
-airlock = ["data/*.txt"]
+airlock = ["data/*.txt", "common/*.txt"]
 
 [tool.setuptools.dynamic]
 version = {attr = "airlock.__version__"}
