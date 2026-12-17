@@ -780,6 +780,10 @@ class SSERewriter:
             d = {"type": "input_json_delta", "partial_json": text}
         return self._event("content_block_delta", {"type": "content_block_delta", "index": idx, "delta": d})
 
+    def finish(self) -> bytes:
+        """At the end of the stream: an event the upstream didn't close with a blank line."""
+        return self.feed_line("") if self.pending else b""
+
     def feed_line(self, line: str) -> bytes:
         """Feed one decoded line (without newline). Returns bytes to send downstream."""
         if line != "":
