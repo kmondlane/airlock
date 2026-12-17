@@ -355,7 +355,7 @@ def cmd_doctor(args):
 def cmd_dashboard(args):
     from .dashboard import serve
     cfgmod.HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
-    serve(cfgmod.HOME, args.port, args.days, args.open)
+    serve(cfgmod.HOME, args.port, args.days, args.open, args.proxy_port or None)
 
 
 def main(argv=None):
@@ -454,6 +454,8 @@ def main(argv=None):
     db.add_argument("--port", type=int, default=8788)
     db.add_argument("--days", type=float, default=7)
     db.add_argument("--open", action="store_true", help="open it in your browser")
+    db.add_argument("--proxy-port", type=int, default=8787,
+                    help="proxy port to check, so the page can say if it isn't running (0: don't check)")
     db.set_defaults(fn=cmd_dashboard)
 
     args = p.parse_args(argv)
