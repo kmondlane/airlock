@@ -80,14 +80,17 @@ def launch(cmd: list[str], env: dict, windows: bool | None = None) -> int:
     """
     windows = IS_WINDOWS if windows is None else windows
     cmd = resolve_command(cmd)
-    if not windows:
-        os.execvpe(cmd[0], cmd, env)
     try:
+        if not windows:
+            os.execvpe(cmd[0], cmd, env)
         return subprocess.call(cmd, env=env)
     except KeyboardInterrupt:  # Ctrl-C goes to the child too; don't print a traceback
         return 130
+    except FileNotFoundError as e:
+        raise SystemExit(f"airlock run: {cmd[0]!r} wasn't found. Check that it is installed and on your PATH "
+                         "(for Claude Code, `claude --version` should work in this terminal).") from e
     except OSError as e:
-        raise SystemExit(f"airlock run: could not start {cmd[0]!r}: {e}") from e
+        raise SystemExit(f"airlock run: could not start {cmd[0]!r}: {e.strerror or e}") from e
 
 
 # The text goes in through environment variables, never into the script itself,
