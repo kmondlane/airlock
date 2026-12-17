@@ -275,6 +275,8 @@ both before you demo.
 ## Layout
 
 ```
+airlock/__main__.py the `airlock` command and its subcommands
+airlock/config.py   config file, identities, proxy token
 airlock/detect.py   rules, .env loader, local-model detector
 airlock/engine.py   masking, putting values back (incl. streamed), identity and crossing checks
 airlock/ledger.py   hashed provenance ledger (sqlite), including your exceptions
@@ -283,9 +285,13 @@ airlock/proxy.py    the HTTP proxy (stdlib only)
 airlock/ask.py      strict "smallest question" mode
 airlock/admin.py    `init` and `doctor`
 airlock/dashboard.py  local dashboard and the numbers behind `report`
+airlock/osutil.py   what differs between macOS, Linux and Windows
+ui/                 the Next.js dashboard
 tools/tap.py        wiretap for demos
 tools/mock_upstream.py, tools/fake_local_model.py   test doubles
 ```
+
+How a request moves through these, and what is kept where: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Prior art for the rules-only part: mirage-proxy, KeyClaw, PasteGuard. airlock adds the local
 model pass, fails closed, keeps secrets out of tool calls, and adds identity separation.
