@@ -13,7 +13,7 @@ import {
   stopProxy,
 } from "~/server/airlock/control";
 import { acknowledge, ledgerSummary, readAudit, readEvents, readShared } from "~/server/airlock/data";
-import { CONFIG_PATH, HOME } from "~/server/airlock/paths";
+import { CONFIG_PATH, HOME, REPO_ROOT } from "~/server/airlock/paths";
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
 
 const PORT = Number(process.env.AIRLOCK_PORT ?? 8787);
@@ -25,7 +25,7 @@ function fail(e: unknown): never {
 export const airlockRouter = createTRPCRouter({
   status: publicProcedure.query(async () => {
     const [proxy, ollama] = await Promise.all([proxyStatus(PORT), ollamaStatus()]);
-    const { settings } = readSettings();
+    const { settings, error: configError } = readSettings();
     // saved config the running proxy hasn't loaded yet: known for a proxy we started, unknown otherwise
     let pendingRestart: boolean | null = false;
     if (proxy.up) {
@@ -42,8 +42,11 @@ export const airlockRouter = createTRPCRouter({
         localModel: settings.local_model.enabled,
         allowImages: settings.allow_images,
       },
+      // when set, the policy above is the default one, not what the proxy reads
+      configError,
       home: HOME,
       configPath: CONFIG_PATH,
+      root: REPO_ROOT,
       launcher: process.platform === "win32" ? "bin\\airlock.cmd" : "bin/airlock",
       unacknowledged: readEvents().filter((e) => !e.acknowledged).length,
     };

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { useStatus } from "~/app/_components/shell";
+import { modelState, proxyNote } from "~/app/_components/states";
 import {
   Badge,
   Button,
@@ -77,15 +78,12 @@ function ProxyCell({ s, stale }: { s: Status; stale: boolean }) {
         <span className="font-mono text-[12px] text-faint">127.0.0.1:{p.port}</span>
       </div>
       <p className="text-[12px] text-muted">
-        {p.up
-          ? p.managed
-            ? `Started from this dashboard ${p.startedAt ? ago(p.startedAt, now) : ""}.`
-            : "Started outside the dashboard. Stop it from its own terminal."
-          : "Claude Code sessions routed through airlock can't reach Anthropic until it runs. Nothing is sent unfiltered."}
+        {proxyNote({ ...p, root: s.root }, p.startedAt ? ago(p.startedAt, now) : "")}
       </p>
       <div className="mt-auto flex flex-wrap gap-2">
-        {!p.up && (
-          <Button variant="primary" icon={<Play className="size-3.5" />} busy={start.isPending} disabled={!p.canStart} onClick={() => start.mutate({})}>
+        {!p.up && !p.canStart && <CopyLine text={`${s.launcher} serve --port ${p.port}`} />}
+        {!p.up && p.canStart && (
+          <Button variant="primary" icon={<Play className="size-3.5" />} busy={start.isPending} onClick={() => start.mutate({})}>
             Start proxy
           </Button>
         )}
@@ -117,15 +115,15 @@ function ModelCell({ s }: { s: Status }) {
   const lm = s.ollama;
   const loaded = lm.loaded.some((m) => m.name === lm.model || m.name === `${lm.model}:latest`);
   const off = !s.policy.localModel;
-  const [tone, state, note] = off
-    ? (["warn", "Off", "Rules only. Names and other context the rules can't know are not caught."] as const)
-    : !lm.up
-      ? (["danger", "Unreachable", `Ollama isn't answering at ${lm.base}. While it's down, every request is refused.`] as const)
-      : !lm.hasModel
-        ? (["warn", "Not installed", "Ollama is running but the model isn't downloaded."] as const)
-        : loaded
-          ? (["ok", "Loaded", "In memory, so the first request won't wait for it to load."] as const)
-          : (["idle", "Ready", "Installed. Ollama loads it on the first request, or load it now."] as const);
+  const { tone, state, note, command } = modelState({
+    enabled: s.policy.localModel,
+    up: lm.up,
+    hasModel: lm.hasModel,
+    loaded,
+    model: lm.model,
+    base: lm.base,
+    failClosed: s.policy.failClosed,
+  });
   return (
     <div className="flex flex-col gap-3 p-4">
       <div className="flex items-center gap-2 text-[12px] font-medium text-muted">
@@ -147,7 +145,7 @@ function ModelCell({ s }: { s: Status }) {
             {loaded ? "Unload" : "Load now"}
           </Button>
         )}
-        {lm.up && !lm.hasModel && !off && <CopyLine text={`ollama pull ${lm.model}`} />}
+        {command && <CopyLine text={command} />}
         {(off || !lm.up) && (
           <Link href="/settings" className="text-[12px] text-accent hover:underline">
             Model settings
@@ -170,7 +168,12 @@ function PolicyCell({ s }: { s: Status }) {
       <div className="flex items-center gap-2 text-[12px] font-medium text-muted">
         <ShieldCheck className="size-3.5" /> Policy
       </div>
-      <ul className="flex flex-col gap-2">
+      {s.configError && (
+        <p className="text-[12px] text-danger">
+          The dashboard can't read the config file, so these are the defaults, not your settings. Settings says what to fix.
+        </p>
+      )}
+      <ul className={cx("flex flex-col gap-2", s.configError && "opacity-60")}>
         {rows.map(([good, yes, no]) => (
           <li key={yes} className="flex items-center gap-2 text-[13px]">
             <Dot tone={good ? "ok" : "warn"} />
