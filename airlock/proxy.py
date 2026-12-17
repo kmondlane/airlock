@@ -293,7 +293,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                         if not line:
                             break
                         self._chunk(sse.feed_line(line.decode("utf-8").rstrip("\r\n")))
-                    self._chunk(sse.feed_line(""))
+                    self._chunk(sse.finish())
                 elif vault and resp.status == 200 and "json" in ctype:
                     msg = json.loads(resp.read())
                     self._chunk(json.dumps(engine.rehydrate_message(msg, vault)).encode())

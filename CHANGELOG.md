@@ -31,6 +31,9 @@ Fixes
 - `tests/test_e2e.py` picks free ports and its own config, so it passes beside a running Ollama or airlock.
 - CI builds and tests the dashboard and runs Python 3.10 (#11).
 
+Tests
+- Put-back is tested against Anthropic's published example answers: streamed text, tool calls, thinking with its signature, web search, ping and error events, and a plain message, also through the proxy over HTTP. A stream's end no longer gets an extra blank line.
+
 ## 0.2.0 (Dec 15, 2026, not tagged)
 
 New
