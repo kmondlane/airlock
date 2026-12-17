@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { useStatus } from "~/app/_components/shell";
+import { modelState, proxyNote, requestOutcome } from "~/app/_components/states";
 import {
   Badge,
   Button,
@@ -72,24 +73,26 @@ function ProxyCell({ s, stale }: { s: Status; stale: boolean }) {
         <Power className="size-3.5" /> Proxy
       </div>
       <div className="flex items-center gap-2.5">
-        <Dot tone={stale ? "idle" : p.up ? "ok" : "danger"} pulse={p.up && !stale} />
-        <span className="text-[17px] font-semibold">{p.up ? "Running" : "Stopped"}</span>
+        <Dot
+          tone={stale ? "idle" : p.foreign ? "warn" : !p.up ? "danger" : p.running?.mode === "monitor" ? "warn" : "ok"}
+          pulse={p.up && !p.foreign && !stale}
+        />
+        <span className="text-[17px] font-semibold">
+          {p.foreign ? "Port in use" : !p.up ? "Stopped" : p.running?.mode === "monitor" ? "Monitoring" : "Running"}
+        </span>
         <span className="font-mono text-[12px] text-faint">127.0.0.1:{p.port}</span>
       </div>
       <p className="text-[12px] text-muted">
-        {p.up
-          ? p.managed
-            ? `Started from this dashboard ${p.startedAt ? ago(p.startedAt, now) : ""}.`
-            : "Started outside the dashboard. Stop it from its own terminal."
-          : "Claude Code sessions routed through airlock can't reach Anthropic until it runs. Nothing is sent unfiltered."}
+        {proxyNote({ ...p, root: s.root, mode: p.running?.mode ?? null }, p.startedAt ? ago(p.startedAt, now) : "")}
       </p>
       <div className="mt-auto flex flex-wrap gap-2">
-        {!p.up && (
-          <Button variant="primary" icon={<Play className="size-3.5" />} busy={start.isPending} disabled={!p.canStart} onClick={() => start.mutate({})}>
+        {!p.up && !p.canStart && <CopyLine text={`${s.launcher} serve --port ${p.port}`} />}
+        {!p.up && p.canStart && (
+          <Button variant="primary" icon={<Play className="size-3.5" />} busy={start.isPending} onClick={() => start.mutate({})}>
             Start proxy
           </Button>
         )}
-        {p.up && p.managed && (
+        {p.up && !p.foreign && p.managed && (
           <>
             <Button icon={<RotateCw className="size-3.5" />} busy={restart.isPending} onClick={() => restart.mutate()}>
               Restart
@@ -116,16 +119,18 @@ function ModelCell({ s }: { s: Status }) {
   });
   const lm = s.ollama;
   const loaded = lm.loaded.some((m) => m.name === lm.model || m.name === `${lm.model}:latest`);
-  const off = !s.policy.localModel;
-  const [tone, state, note] = off
-    ? (["warn", "Off", "Rules only. Names and other context the rules can't know are not caught."] as const)
-    : !lm.up
-      ? (["danger", "Unreachable", `Ollama isn't answering at ${lm.base}. While it's down, every request is refused.`] as const)
-      : !lm.hasModel
-        ? (["warn", "Not installed", "Ollama is running but the model isn't downloaded."] as const)
-        : loaded
-          ? (["ok", "Loaded", "In memory, so the first request won't wait for it to load."] as const)
-          : (["idle", "Ready", "Installed. Ollama loads it on the first request, or load it now."] as const);
+  const enabled = s.proxy.running?.localModel ?? s.policy.localModel;
+  const off = !enabled;
+  const { tone, state, note, command } = modelState({
+    enabled,
+    up: lm.up,
+    hasModel: lm.hasModel,
+    loaded,
+    model: lm.model,
+    base: lm.base,
+    failClosed: s.proxy.running?.failClosed ?? s.policy.failClosed,
+    monitor: s.proxy.running?.mode === "monitor",
+  });
   return (
     <div className="flex flex-col gap-3 p-4">
       <div className="flex items-center gap-2 text-[12px] font-medium text-muted">
@@ -147,7 +152,7 @@ function ModelCell({ s }: { s: Status }) {
             {loaded ? "Unload" : "Load now"}
           </Button>
         )}
-        {lm.up && !lm.hasModel && !off && <CopyLine text={`ollama pull ${lm.model}`} />}
+        {command && <CopyLine text={command} />}
         {(off || !lm.up) && (
           <Link href="/settings" className="text-[12px] text-accent hover:underline">
             Model settings
@@ -160,8 +165,11 @@ function ModelCell({ s }: { s: Status }) {
 }
 
 function PolicyCell({ s }: { s: Status }) {
+  const monitor = s.proxy.running?.mode === "monitor";
   const rows: [boolean, string, string][] = [
-    [s.policy.failClosed, "Fails closed", "Fails open: sends with rules only if the model fails"],
+    ...(monitor ? ([[false, "", "Monitor mode: nothing is masked or blocked"]] as [boolean, string, string][]) : []),
+    // what the running proxy does (serve --fail-open overrides the file), else what the file says
+    [s.proxy.running?.failClosed ?? s.policy.failClosed, "Fails closed", "Fails open: sends with rules only if the model fails"],
     [s.policy.onCross === "block", "Blocks crossings", "Only warns on crossings"],
     [!s.policy.allowImages, "Withholds images and PDFs", "Sends images and PDFs unchecked"],
   ];
@@ -170,9 +178,14 @@ function PolicyCell({ s }: { s: Status }) {
       <div className="flex items-center gap-2 text-[12px] font-medium text-muted">
         <ShieldCheck className="size-3.5" /> Policy
       </div>
-      <ul className="flex flex-col gap-2">
+      {s.configError && (
+        <p className="text-[12px] text-danger">
+          The dashboard can't read the config file, so these are the defaults, not your settings. Settings says what to fix.
+        </p>
+      )}
+      <ul className={cx("flex flex-col gap-2", s.configError && "opacity-60")}>
         {rows.map(([good, yes, no]) => (
-          <li key={yes} className="flex items-center gap-2 text-[13px]">
+          <li key={yes || no} className="flex items-center gap-2 text-[13px]">
             <Dot tone={good ? "ok" : "warn"} />
             <span className={good ? "text-text" : "text-warn"}>{good ? yes : no}</span>
           </li>
@@ -307,10 +320,10 @@ function RecentRequests({ o }: { o: Overview }) {
               </span>
               <Identity name={r.identity} className="text-[12px]" />
               <span className="flex min-w-0 items-center justify-between gap-3">
-                {r.blocked ? (
-                  <span className="flex min-w-0 items-center gap-2" title={r.blocked}>
-                    <Badge tone="danger">Blocked</Badge>
-                    <span className="truncate text-muted">{r.blocked.replace(/^airlock[^:]*:\s*/, "")}</span>
+                {r.blocked || r.wouldBlock ? (
+                  <span className="flex min-w-0 items-center gap-2" title={r.blocked ?? r.wouldBlock ?? ""}>
+                    <Badge tone={requestOutcome(r).tone}>{requestOutcome(r).label}</Badge>
+                    <span className="truncate text-muted">{(r.blocked ?? r.wouldBlock ?? "").replace(/^airlock[^:]*:\s*/, "")}</span>
                   </span>
                 ) : (
                   <TypeCounts counts={r.redacted} max={3} />

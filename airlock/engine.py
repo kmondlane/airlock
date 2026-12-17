@@ -313,7 +313,7 @@ class Engine:
             except detect.LocalModelError as e:
                 _llm_mark(ctx, "failed")
                 if self.cfg.fail_closed:
-                    raise Blocked(f"{e}. Nothing was sent. Start Ollama, or run with --fail-open.", ctx) from e
+                    raise Blocked(f"{e}. Nothing was sent. {getattr(e, 'hint', '')}".rstrip(), ctx) from e
                 self.log(f"airlock: WARNING {e}; continuing with rules only (fail-open)")
             else:
                 sp += found
@@ -779,6 +779,10 @@ class SSERewriter:
         else:
             d = {"type": "input_json_delta", "partial_json": text}
         return self._event("content_block_delta", {"type": "content_block_delta", "index": idx, "delta": d})
+
+    def finish(self) -> bytes:
+        """At the end of the stream: an event the upstream didn't close with a blank line."""
+        return self.feed_line("") if self.pending else b""
 
     def feed_line(self, line: str) -> bytes:
         """Feed one decoded line (without newline). Returns bytes to send downstream."""

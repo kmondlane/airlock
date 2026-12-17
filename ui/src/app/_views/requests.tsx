@@ -19,6 +19,7 @@ import {
   cx,
   stamp,
 } from "~/app/_components/ui";
+import { requestOutcome } from "~/app/_components/states";
 import { api } from "~/trpc/react";
 
 export function RequestsView() {
@@ -127,6 +128,8 @@ export function RequestsView() {
                 {data.rows.map((r) => {
                   const isOpen = open === r.id;
                   const total = Object.values(r.redacted).reduce((a, b) => a + b, 0);
+                  const outcome = requestOutcome(r);
+                  const reason = r.blocked ?? r.wouldBlock;
                   return (
                     <Fragment key={r.id}>
                       <tr
@@ -154,12 +157,12 @@ export function RequestsView() {
                           <Identity name={r.identity} />
                         </td>
                         <td className="py-2.5 pr-4">
-                          {r.blocked ? <Badge tone="danger">Blocked</Badge> : <Badge tone="ok">Sent</Badge>}
+                          <Badge tone={outcome.tone}>{outcome.label}</Badge>
                         </td>
                         <td className="py-2.5 pr-4">
-                          {r.blocked ? (
-                            <span className="line-clamp-1 text-[12px] text-muted" title={r.blocked}>
-                              {r.blocked.replace(/^airlock[^:]*:\s*/, "")}
+                          {reason ? (
+                            <span className="line-clamp-1 text-[12px] text-muted" title={reason}>
+                              {reason.replace(/^airlock[^:]*:\s*/, "")}
                             </span>
                           ) : (
                             <TypeCounts counts={r.redacted} />
@@ -178,12 +181,22 @@ export function RequestsView() {
                                   <dd className="text-danger">{r.blocked}</dd>
                                 </>
                               )}
-                              <dt className="text-faint">Sent as</dt>
+                              {r.monitor && (
+                                <>
+                                  <dt className="text-faint">Monitor mode</dt>
+                                  <dd className="text-warn">
+                                    {r.wouldBlock
+                                      ? `Sent unchanged. In enforce mode it would have been blocked: ${r.wouldBlock}`
+                                      : "Sent unchanged. In enforce mode the values below would have been masked."}
+                                  </dd>
+                                </>
+                              )}
+                              <dt className="text-faint">{outcome.sentAs}</dt>
                               <dd className="flex flex-wrap gap-1.5">
                                 {r.placeholders.length ? r.placeholders.map((p) => <Placeholder key={p} text={p} />) : <span className="text-muted">No placeholders: nothing private was found.</span>}
                               </dd>
                               <dt className="text-faint">Checked by</dt>
-                              <dd className="text-text">{r.localModel ? "Rules and the local model" : "Rules only"}</dd>
+                              <dd className="text-text">{outcome.checkedBy}</dd>
                               {r.imagesDropped > 0 && (
                                 <>
                                   <dt className="text-faint">Withheld</dt>

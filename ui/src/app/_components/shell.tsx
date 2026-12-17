@@ -14,6 +14,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { api } from "~/trpc/react";
+import { modelState } from "./states";
 import { cx, Dot } from "./ui";
 
 const NAV = [
@@ -60,6 +61,16 @@ function SidebarStatus() {
     return <ServiceLine label="Dashboard" tone={isError ? "danger" : "idle"} detail={isError ? "can't reach its server" : "checking…"} />;
   const lm = data.ollama;
   const loaded = lm.loaded.some((m) => m.name === lm.model || m.name === `${lm.model}:latest`);
+  const model = modelState({
+    enabled: data.proxy.running?.localModel ?? data.policy.localModel,
+    up: lm.up,
+    hasModel: lm.hasModel,
+    loaded,
+    model: lm.model,
+    base: lm.base,
+    failClosed: data.proxy.running?.failClosed ?? data.policy.failClosed,
+    monitor: data.proxy.running?.mode === "monitor",
+  });
   return (
     <>
       <ServiceLine
@@ -68,21 +79,7 @@ function SidebarStatus() {
         pulse={data.proxy.up}
         detail={data.proxy.up ? `127.0.0.1:${data.proxy.port}` : "not running"}
       />
-      <ServiceLine
-        label="Local model"
-        tone={!data.policy.localModel ? "warn" : !lm.up ? "danger" : loaded ? "ok" : lm.hasModel ? "idle" : "warn"}
-        detail={
-          !data.policy.localModel
-            ? "off (rules only)"
-            : !lm.up
-              ? "Ollama not running"
-              : !lm.hasModel
-                ? `${lm.model} not installed`
-                : loaded
-                  ? `${lm.model} loaded`
-                  : `${lm.model} loads on first use`
-        }
-      />
+      <ServiceLine label="Local model" tone={model.tone} detail={model.short} />
     </>
   );
 }

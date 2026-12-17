@@ -29,8 +29,13 @@ Fixes
 - The dashboard's Stop only stops a proxy it started, never another program that reused its process id.
 - The dashboard won't save over a config file it can't read.
 - macOS: the proxy no longer waits up to half a minute on a reverse-DNS lookup before it listens.
+- When the API can't be reached, the error says why (no network, nothing listening, the HTTPS proxy refused, a certificate that can't be verified) and that nothing was sent. A stream the API cuts off now ends with an `error` event instead of looking like a whole answer, and a cut-off or unreadable non-streamed answer is a 502. A user name and password in `HTTPS_PROXY` are never shown, and an `HTTPS_PROXY` that isn't a usable address is a clear 502.
+- When the local model fails, the refusal says which case it is (not running, model not pulled, too slow, unreadable reply) and what to do.
 - `tests/test_e2e.py` picks free ports and its own config, so it passes beside a running Ollama or airlock.
 - CI builds and tests the dashboard and runs Python 3.10 (#11).
+
+Tests
+- Put-back is tested against Anthropic's published example answers: streamed text, tool calls, thinking with its signature, web search, ping and error events, and a plain message, also through the proxy over HTTP. A stream's end no longer gets an extra blank line.
 
 ## 0.2.0 (Dec 15, 2026, not tagged)
 
