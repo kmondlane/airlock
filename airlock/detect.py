@@ -6,13 +6,16 @@ and config refuses a non-loopback local model unless told otherwise.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import time
 import os
 import math
 import re
+import socket
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -518,7 +521,37 @@ def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
 
 # ---------------------------------------------------------------- local model
 class LocalModelError(Exception):
-    pass
+    """The local model gave no usable answer. `hint` says what the user can do about it."""
+
+    def __init__(self, message: str, hint: str = "Start Ollama, or run with --fail-open."):
+        super().__init__(message)
+        self.hint = hint
+
+
+def model_failure(e: BaseException, url: str, model: str, timeout: float) -> LocalModelError:
+    """Turn what went wrong calling the local model into words that say what to do.
+
+    Every message starts with "local model", which the report and dashboard count as "local model down"."""
+    reason = e.reason if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) else e
+    where = urlparse(url).netloc or url
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code == 404:
+            return LocalModelError(f"local model {model} not found at {where} (HTTP 404)",
+                                   f"If it isn't downloaded yet, run: ollama pull {model}. Also check local_model.url in "
+                                   "the config. Or run with --fail-open.")
+        return LocalModelError(f"local model at {where} answered HTTP {e.code}",
+                               "Check the Ollama app or `ollama serve` for errors, or run with --fail-open.")
+    if isinstance(reason, ConnectionRefusedError):
+        return LocalModelError(f"local model not running: nothing is answering at {where}",
+                               "Start Ollama (the Ollama app, or `ollama serve`), or run with --fail-open.")
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return LocalModelError(f"local model {model} gave no answer within {timeout:g} seconds",
+                               "It may still be loading after a restart: try again. A smaller model answers faster, "
+                               "or run with --fail-open.")
+    if isinstance(e, (ValueError, KeyError, IndexError, TypeError)):  # JSON, or not the OpenAI shape
+        return LocalModelError(f"local model {model} sent a reply airlock couldn't read ({type(e).__name__})",
+                               "Try again. If it keeps happening, try another instruct model, or run with --fail-open.")
+    return LocalModelError(f"local model failed: {type(e).__name__}: {e}")
 
 
 _LLM_PROMPT = """You are a privacy filter running on the user's own computer.
@@ -661,13 +694,14 @@ class LocalModel:
             content = payload["choices"][0]["message"]["content"]
             data = json.loads(content)
         except Exception as e:  # fail closed: caller decides
-            raise LocalModelError(f"local model failed: {type(e).__name__}: {e}") from e
+            raise model_failure(e, self.url, self.model, self.timeout) from e
         self.calls += 1
         # anything but the exact shape is a refusal: "no private details" must be said, not assumed
         if not isinstance(data, dict) or not isinstance(data.get("private"), list) \
                 or not isinstance(data.get("unsure"), bool) \
                 or not all(isinstance(it, dict) and isinstance(it.get("text"), str) for it in data["private"]):
-            raise LocalModelError("local model returned an unexpected shape")
+            raise LocalModelError(f"local model {self.model} returned an unexpected shape",
+                                  "Try again. If it keeps happening, try another instruct model, or run with --fail-open.")
         # "unsure" no longer fails the request by itself: small models say it about plain text.
         # The engine decides what to do with it (config on_model_unsure).
         result = (clean_model_items(data.get("private", []), chunk), data.get("unsure") is True)
@@ -699,13 +733,22 @@ class LocalModel:
 
 
 def resolve(spans: list[Span]) -> list[Span]:
-    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones."""
+    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones.
+
+    What is kept never overlaps, so kept spans sorted by (start, end) are sorted by end too,
+    and the one kept span that could overlap a new one is found by bisecting the ends. A big
+    request has thousands of spans: checking each against all kept ones took seconds.
+    """
     rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.start)  # noqa: E731
     chosen: list[Span] = []
-    taken: list[tuple[int, int]] = []
+    starts: list[tuple[int, int]] = []  # (start, end) of what is kept, sorted
+    ends: list[int] = []                # their ends, in the same order
     for s in sorted(spans, key=rank):
-        if any(s.start < e and b < s.end for b, e in taken):
+        i = bisect.bisect_right(ends, s.start)  # the first kept span that ends after s starts
+        if i < len(ends) and starts[i][0] < s.end:
             continue
+        j = bisect.bisect_left(starts, (s.start, s.end))
+        starts.insert(j, (s.start, s.end))
+        ends.insert(j, s.end)
         chosen.append(s)
-        taken.append((s.start, s.end))
     return sorted(chosen, key=lambda s: s.start)

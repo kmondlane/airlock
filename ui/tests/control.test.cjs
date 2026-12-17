@@ -104,3 +104,35 @@ test("a proxy started from a terminal is not stopped", async () => {
   assert.equal(await portOpen(port), true);
   await survives();
 });
+
+/** @param {number} port @param {http.RequestListener} handler */
+const listen = async (port, handler) => {
+  const s = http.createServer(handler);
+  await new Promise((r) => s.listen(port, "127.0.0.1", () => r(null)));
+  cleanup.push(() => {
+    s.closeAllConnections();
+    return new Promise((r) => s.close(() => r(null)));
+  });
+};
+
+test("a program that isn't airlock is reported as one", async () => {
+  const port = await freePort();
+  await listen(port, (_, res) => res.end("<html>not airlock</html>"));
+  const s = await proxyStatus(port);
+  assert.deepEqual([s.up, s.foreign, s.running], [true, true, null]);
+});
+
+test("a port that doesn't answer in time is not called another program", async () => {
+  const port = await freePort();
+  await listen(port, () => undefined); // accepts, never answers: like an airlock too busy to reply
+  const s = await proxyStatus(port);
+  assert.deepEqual([s.up, s.foreign, s.running], [true, false, null]);
+});
+
+test("the running proxy's own mode and fail-closed setting are read from it", async () => {
+  const port = await freePort();
+  await listen(port, (_, res) => res.end(JSON.stringify({ ok: true, app: "airlock", mode: "monitor", local_model: null, fail_closed: false, version: "0.3.0" })));
+  const s = await proxyStatus(port);
+  assert.equal(s.foreign, false);
+  assert.deepEqual(s.running, { mode: "monitor", failClosed: false, version: "0.3.0", localModel: false });
+});

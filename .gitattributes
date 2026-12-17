@@ -2,3 +2,5 @@
 *.cmd text eol=crlf
 *.sh text eol=lf
 bin/airlock text eol=lf
+# published API examples, compared byte for byte
+tests/fixtures/** text eol=lf

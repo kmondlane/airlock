@@ -269,8 +269,10 @@ Does not protect against:
 Tested here: real Claude Code 2.1 runs through the proxy against a mock API (masking,
 identity routing, blocking), plus the offline suite on Linux, macOS and Windows. A first run
 with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0; a
-re-run passed apart from a test port clash, fixed since. Real Anthropic responses haven't been tested. Run `airlock doctor` and try
-both before you demo.
+re-run passed apart from a test port clash, fixed since. Answers in the shapes Anthropic documents
+(text, tool calls, thinking, web search, error events) are tested offline against its published
+examples (`tests/test_anthropic_shapes.py`); a run against the live API hasn't been recorded yet.
+Run `airlock doctor` and try both before you demo.
 
 ## Layout
 

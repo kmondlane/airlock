@@ -15,7 +15,12 @@ export type AuditEntry = {
   placeholders: string[];
   imagesDropped: number;
   localModel: boolean;
+  /** ok, unsure, failed or off; null in entries written before airlock 0.2 */
+  localModelStatus: string | null;
   blocked: string | null;
+  /** monitor mode: the request went out unchanged; wouldBlock says what enforce mode would have done */
+  monitor: boolean;
+  wouldBlock: string | null;
 };
 
 let cache: { size: number; mtime: number; entries: AuditEntry[] } | null = null;
@@ -40,7 +45,10 @@ export function readAudit(): AuditEntry[] {
           placeholders: (e.placeholders as string[]) ?? [],
           imagesDropped: Number(e.images_dropped) || 0,
           localModel: Boolean(e.local_model),
+          localModelStatus: typeof e.local_model_status === "string" ? e.local_model_status : null,
           blocked: (e.blocked as string | null) ?? null,
+          monitor: e.mode === "monitor",
+          wouldBlock: typeof e.would_block === "string" ? e.would_block : null,
         });
       } catch {
         // a half-written last line while the proxy appends: skip it
