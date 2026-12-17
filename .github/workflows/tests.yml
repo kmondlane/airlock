@@ -53,5 +53,7 @@ jobs:
           cd "$RUNNER_TEMP"
           "$BIN/airlock" --version
           "$BIN/python" -c "import airlock.detect as d; assert len(d._GIVEN) > 400"
+          # license texts are left out of crossing checks; an install without them flags shared LICENSE files
+          "$BIN/python" -c "import airlock, pathlib; n = len(list((pathlib.Path(airlock.__file__).parent / 'common').glob('*.txt'))); assert n == 5, n"
           set +e; "$BIN/airlock" doctor --json > doctor.json; set -e
           "$BIN/python" -c "import json; r = json.load(open('doctor.json')); assert r['checks'][0]['message'].startswith('airlock')"
