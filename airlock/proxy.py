@@ -126,7 +126,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 return True
             engine.log(f"airlock: refused {self.command}: {why}")
             audit_stranger(self.headers, self.path.split("?", 1)[0], why)
-            left = int(self.headers.get("Content-Length") or 0)
+            left = self._body_length() or 0
             while left > 0:  # take the body, or the caller sees a broken connection instead of the reason
                 got = len(self.rfile.read(min(left, 65536)))
                 if not got:
@@ -135,6 +135,17 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
             self.close_connection = True
             self._error(403, f"airlock: {why}. Nothing was sent.", "permission_error")
             return False
+
+        def _body_length(self) -> int | None:
+            """The request body's size, or None when it is chunked or its Content-Length is unusable."""
+            if self.headers.get("Transfer-Encoding") is not None:
+                return None
+            sizes = self.headers.get_all("Content-Length", [])
+            if not sizes:
+                return 0
+            if len(set(sizes)) != 1 or not sizes[0].strip().isdigit():
+                return None
+            return int(sizes[0])
 
         def _chunk(self, data: bytes):
             if data:
@@ -175,9 +186,16 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
         def do_POST(self):
             if not self._admit():
                 return
-            n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n) if n else b""
             path = self.path.split("?", 1)[0]
+            n = self._body_length()
+            if n is None:
+                # a body we can't size is never read, so it can't be checked: refuse it, don't send `{}` on
+                self.close_connection = True
+                why = "airlock: refused a request body without a valid Content-Length; nothing was sent"
+                engine.log(f"airlock: refused POST {path} (no valid Content-Length, failing closed)")
+                engine.audit_refusal(self.headers, None, path, why)
+                return self._error(411, why)
+            raw = self.rfile.read(n) if n else b""
             if path not in FILTERED:
                 engine.log(f"airlock: refused POST {path} (unknown path, failing closed)")
                 why = f"airlock: refused {path}; only the Messages API is allowed through"
