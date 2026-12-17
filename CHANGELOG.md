@@ -1,6 +1,37 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.3.0 (unreleased)
+
+Before you upgrade
+- Only sessions started with `airlock run` can use the proxy. Each request needs the token in `~/.airlock/token`; if you set `ANTHROPIC_BASE_URL` by hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Web pages and any Host but 127.0.0.1, localhost and ::1 are refused.
+- An identity name that isn't in your config is refused (by the proxy, the commands and `default_identity`) instead of falling back to the default identity.
+- `airlock allow` still means "never mask this value". The new `airlock allow-crossing ID` lets a flagged detail, passage or file be in every identity.
+
+New
+- Dashboard in `ui/` (T3 stack: Next.js, tRPC, Tailwind) for status, requests, crossings, identities, settings and note imports, on 127.0.0.1:8790. `airlock dashboard` is still there and needs no Node.
+- Each session gets its own placeholders, so one session can't be shown another's values. What one session found is still masked in all of them.
+- `airlock allow-crossing ID` (and `--list`, `--remove`): exceptions to crossings, stored as hashes. Block messages give the id.
+- Tool definitions, MCP servers' included, are masked. A value a tool offers as a choice is put back only into calls to that tool, and never a secret. airlock warns when a tool's or field's name holds a private value.
+
+Safer
+- Write, Edit, MultiEdit and NotebookEdit calls that still hold a secret's placeholder are refused, with the reason given to the model, so a placeholder never lands in your files.
+- The local model's replies must have the exact expected shape; a model on this machine is called directly, never through HTTP_PROXY or the Windows system proxy.
+- About 25 more secret formats, cut-off private keys, `Authorization` headers and short passwords are caught; secrets stay placeholders inside links, image addresses and HTML tags.
+- The local model now also reads CLAUDE.md, rules, memory, commits and messages sent mid-turn; a made-up `<system-reminder>` in a file no longer hides text from it.
+- `.env` files in subfolders and in the session's folder are loaded; token counts get the same cross-identity check as messages; every refused request is in the audit log.
+- Names in CSV and markdown tables, git authors and user names are masked; code such as `token = response.data.accessToken` no longer is.
+- License texts, your global git author and Claude's commit trailer don't count as crossings, and an installed copy now ships those license texts (#8).
+- A request body the proxy can't size (chunked, or a bad Content-Length) is refused with 411 instead of being answered unchecked (#9).
+- A secret that crosses identities shows only its type and id, never its first and last characters (#10).
+
+Fixes
+- The dashboard's Stop only stops a proxy it started, never another program that reused its process id.
+- The dashboard won't save over a config file it can't read.
+- macOS: the proxy no longer waits up to half a minute on a reverse-DNS lookup before it listens.
+- `tests/test_e2e.py` picks free ports and its own config, so it passes beside a running Ollama or airlock.
+- CI builds and tests the dashboard and runs Python 3.10 (#11).
+
+## 0.2.0 (Dec 15, 2026, not tagged)
 
 New
 - MIT license.
