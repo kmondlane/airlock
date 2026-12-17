@@ -12,7 +12,9 @@ import time
 import os
 import math
 import re
+import socket
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -518,7 +520,37 @@ def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
 
 # ---------------------------------------------------------------- local model
 class LocalModelError(Exception):
-    pass
+    """The local model gave no usable answer. `hint` says what the user can do about it."""
+
+    def __init__(self, message: str, hint: str = "Start Ollama, or run with --fail-open."):
+        super().__init__(message)
+        self.hint = hint
+
+
+def model_failure(e: BaseException, url: str, model: str, timeout: float) -> LocalModelError:
+    """Turn what went wrong calling the local model into words that say what to do.
+
+    Every message starts with "local model", which the report and dashboard count as "local model down"."""
+    reason = e.reason if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) else e
+    where = urlparse(url).netloc or url
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code == 404:
+            return LocalModelError(f"local model {model} not found at {where} (HTTP 404)",
+                                   f"If it isn't downloaded yet, run: ollama pull {model}. Also check local_model.url in "
+                                   "the config. Or run with --fail-open.")
+        return LocalModelError(f"local model at {where} answered HTTP {e.code}",
+                               "Check the Ollama app or `ollama serve` for errors, or run with --fail-open.")
+    if isinstance(reason, ConnectionRefusedError):
+        return LocalModelError(f"local model not running: nothing is answering at {where}",
+                               "Start Ollama (the Ollama app, or `ollama serve`), or run with --fail-open.")
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return LocalModelError(f"local model {model} gave no answer within {timeout:g} seconds",
+                               "It may still be loading after a restart: try again. A smaller model answers faster, "
+                               "or run with --fail-open.")
+    if isinstance(e, (ValueError, KeyError, IndexError, TypeError)):  # JSON, or not the OpenAI shape
+        return LocalModelError(f"local model {model} sent a reply airlock couldn't read ({type(e).__name__})",
+                               "Try again. If it keeps happening, try another instruct model, or run with --fail-open.")
+    return LocalModelError(f"local model failed: {type(e).__name__}: {e}")
 
 
 _LLM_PROMPT = """You are a privacy filter running on the user's own computer.
@@ -661,13 +693,14 @@ class LocalModel:
             content = payload["choices"][0]["message"]["content"]
             data = json.loads(content)
         except Exception as e:  # fail closed: caller decides
-            raise LocalModelError(f"local model failed: {type(e).__name__}: {e}") from e
+            raise model_failure(e, self.url, self.model, self.timeout) from e
         self.calls += 1
         # anything but the exact shape is a refusal: "no private details" must be said, not assumed
         if not isinstance(data, dict) or not isinstance(data.get("private"), list) \
                 or not isinstance(data.get("unsure"), bool) \
                 or not all(isinstance(it, dict) and isinstance(it.get("text"), str) for it in data["private"]):
-            raise LocalModelError("local model returned an unexpected shape")
+            raise LocalModelError(f"local model {self.model} returned an unexpected shape",
+                                  "Try again. If it keeps happening, try another instruct model, or run with --fail-open.")
         # "unsure" no longer fails the request by itself: small models say it about plain text.
         # The engine decides what to do with it (config on_model_unsure).
         result = (clean_model_items(data.get("private", []), chunk), data.get("unsure") is True)
