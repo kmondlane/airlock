@@ -147,6 +147,36 @@ class OnlyOurSessions(unittest.TestCase):
         self.assertNotIn(token(), json.dumps(Api.seen))
 
 
+class BodiesWithoutALength(unittest.TestCase):
+    """A body airlock can't size is never read, so it must be refused, not sent on unchecked."""
+
+    def raw(self, headers: bytes, body: bytes) -> bytes:
+        s = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+        s.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                  + f"x-airlock-token: {token()}\r\n".encode() + headers + b"\r\n" + body)
+        out = b""
+        try:
+            while chunk := s.recv(65536):
+                out += chunk
+        except socket.timeout:
+            pass
+        s.close()
+        return out
+
+    def test_chunked_and_bad_lengths_are_refused(self):
+        body = json.dumps({"messages": [{"role": "user", "content": f"my key {KEY}"}]}).encode()
+        chunked = f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n"
+        for headers, sent in ((b"Transfer-Encoding: chunked\r\n", chunked),
+                              (b"Content-Length: abc\r\n", body),
+                              (b"Content-Length: -5\r\n", body),
+                              (f"Content-Length: {len(body)}\r\nContent-Length: 3\r\n".encode(), body)):
+            Api.seen.clear()
+            out = self.raw(headers, sent)
+            self.assertTrue(out.startswith(b"HTTP/1.1 411"), (headers, out[:200]))
+            self.assertNotIn(KEY.encode(), out)
+            self.assertEqual(Api.seen, [], f"a body airlock couldn't size was sent on: {headers}")
+
+
 class KnownIdentities(unittest.TestCase):
     def test_the_proxy_refuses_an_unknown_identity(self):
         Api.seen.clear()
