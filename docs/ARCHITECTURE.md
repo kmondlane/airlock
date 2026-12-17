@@ -34,12 +34,14 @@ through these steps.
 ### 1. Who is asking (`proxy.py`, `Handler._admit`)
 
 Before the body is read, the headers decide whether the caller may use the proxy at all. It
-answers only to `127.0.0.1`/`localhost`, refuses anything a browser sends (`Origin`,
+answers only to a `Host` of `127.0.0.1`, `localhost` or `::1` when it listens on loopback (as it does
+by default), refuses anything a browser sends (`Origin`,
 `Sec-Fetch-Site`), and needs the `x-airlock-token` header to match `~/.airlock/token`. A
 named identity in `x-airlock-identity` must exist in the config. A refusal is a 403 with the
 reason and is written to the audit log (the same reason at most once a minute, so a stranger
-can't fill it). Only `/airlock/health` and `/_airlock/...` answer without a token, and they
-reveal nothing private.
+can't fill it). Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
+private. `/_airlock/check`, which gives the proxy's process id so the dashboard can stop the
+proxy it started, needs the token like everything else.
 
 ### 2. What may go through (`proxy.py`, `do_POST`)
 
@@ -68,7 +70,8 @@ through unchanged.
 For each piece of text, `Engine.spans` collects candidate spans from, in order: values already
 known this run, your denylist and account emails and `.env` values, custom rules, the regex
 rules, table columns, and a user name repeated from a home path. Then, for text the model
-should read, the local model. Where spans overlap, `detect.resolve` keeps one: a secret
+should read, the local model. Values you marked with `airlock allow` are then dropped from
+the list. Where spans overlap, `detect.resolve` keeps one: a secret
 first, then the longer span, then the earlier one. Each kept span is swapped for its placeholder, such as `[[EMAIL_2]]`, from the
 session's vault.
 
@@ -113,7 +116,14 @@ passed back with the values of that session's vault put back:
   whole and checked once complete, with a `ping` sent for each held delta so the connection
   stays alive. Everything else (message_start, message_delta, thinking, signatures, errors)
   passes through as it came.
-- **Other answers** (errors, `count_tokens`, GETs) pass through unchanged.
+- **Other answers** (errors, `count_tokens`, GETs) pass through unchanged. A stream with
+  nothing to put back (monitor mode) still goes on one whole event at a time.
+
+If the API can't be reached, the 502 says why (no network, nothing listening, the HTTPS proxy
+refused, a certificate that can't be verified) and that nothing was sent; `why_unreachable`
+writes it. If the connection breaks after the request was sent, the 502 says it may have
+reached the API. A stream the API cuts off ends with an `error` event instead of looking whole,
+and a JSON answer is read in full first, so a cut-off one is a 502 rather than half an answer.
 
 ### What gets a real value back
 
