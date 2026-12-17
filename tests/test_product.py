@@ -5,7 +5,8 @@
 Covers: `airlock init` writes an owner-only config and won't overwrite without --force;
 `airlock doctor` passes with a model and proxy running and fails with a fix when the model
 is down; the proxy's /airlock/health; the dashboard's numbers, its host check and that it
-never shows private values. All names here are made up.
+never shows private values, and that it says what to do when the proxy is down, in monitor
+mode or there is nothing to show yet. All names here are made up.
 """
 import http.client
 import json
@@ -225,6 +226,70 @@ class Dashboard(Base):
         out = self.airlock("report")
         self.assertIn("Requests in the last 7 day(s): 4 (2 sent, 2 blocked)", out.stdout, out.stderr)
         self.assertIn("blocked, local model down: 1", out.stdout)
+
+
+class DashboardStates(Base):
+    """The page says what is wrong and what to do: no requests, no proxy, monitor mode, a busy port."""
+
+    def test_empty_state_names_the_command(self):
+        page = dashboard.render(dashboard.summarize(self.tmp / "empty", days=7))
+        self.assertIn("No requests yet", page)
+        self.assertIn("airlock run --identity work -- claude", page)
+        self.assertIn("<main>", page)
+        self.assertIn('<meta http-equiv="refresh"', page)
+        self.assertNotIn("Masked before sending", page)
+
+    def test_refresh_can_be_paused(self):
+        page = dashboard.render(dashboard.summarize(self.tmp / "empty", days=7), refresh=False)
+        self.assertNotIn('http-equiv="refresh"', page)
+        self.assertIn('href="/">resume', page)
+
+    def test_proxy_states(self):
+        s = dashboard.summarize(self.tmp / "empty", days=7)
+        down = dashboard.proxy_state(free_port())
+        self.assertEqual(down, {"port": down["port"], "up": False})
+        self.assertIn("The proxy isn't running", dashboard.render(s, down))
+        monitor = {"port": 8787, "up": True, "airlock": True, "mode": "monitor"}
+        self.assertIn("monitor mode: requests go out unchanged", dashboard.render(s, monitor))
+        other = {"port": 8787, "up": True, "airlock": False}
+        self.assertIn("isn't airlock", dashboard.render(s, other))
+        fine = {"port": 8787, "up": True, "airlock": True, "mode": "enforce"}
+        self.assertNotIn('class="notice', dashboard.render(s, fine))
+
+    def test_proxy_state_of_another_program(self):
+        import http.server
+        import threading
+        srv = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            state = dashboard.proxy_state(srv.server_address[1])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual((state["up"], state["airlock"]), (True, False))
+
+    def test_failed_model_and_unknown_identity_in_plain_words(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        append_audit(home, {"ts": time.time(), "path": "/v1/messages", "redacted": {}, "local_model": False,
+                            "local_model_status": "failed", "blocked": "airlock: local model failed: URLError."})
+        page = dashboard.render(dashboard.summarize(home, days=7))
+        self.assertIn("The local model failed on 1 request(s)", page)
+        self.assertIn("airlock doctor", page)
+        self.assertIn("<td>failed</td>", page)
+        self.assertIn("<td>unknown</td>", page)
+
+    def test_busy_port_says_so(self):
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        try:
+            out = self.airlock("dashboard", "--port", str(busy.getsockname()[1]), "--proxy-port", "0")
+        finally:
+            busy.close()
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("can't open the dashboard on port", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
 
 
 class RunStartsProxy(Base):

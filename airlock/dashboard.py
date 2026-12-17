@@ -96,79 +96,150 @@ def summarize(home: Path, days: float = 7) -> dict:
     }
 
 
+def proxy_state(port: int) -> dict:
+    """What listens on the proxy port: nothing, airlock (with its mode) or something else.
+    Asks /airlock/health, which needs no token and holds nothing private."""
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1.5)
+    try:
+        conn.request("GET", "/airlock/health")
+        out = json.loads(conn.getresponse().read(10_000))
+    except ConnectionRefusedError:
+        return {"port": port, "up": False}
+    except (OSError, ValueError, http.client.HTTPException):
+        return {"port": port, "up": True, "airlock": False}
+    finally:
+        conn.close()
+    if not isinstance(out, dict) or out.get("app") != "airlock":
+        return {"port": port, "up": True, "airlock": False}
+    return {"port": port, "up": True, "airlock": True, "mode": out.get("mode", "enforce"),
+            "local_model": out.get("local_model"), "fail_closed": out.get("fail_closed", True)}
+
+
+# the same words the T3 dashboard in ui/ uses for the local model's verdict on a request
+MODEL_STATUS = {"ok": "checked, sure", "unsure": "checked, unsure", "failed": "failed", "off": "off (rules only)"}
+
+
+def _notices(s: dict, proxy: dict | None) -> list[tuple[str, str]]:
+    """(tone, html) lines at the top of the page: what is wrong now, and what to do."""
+    out = []
+    if proxy is not None:
+        port = proxy["port"]
+        if not proxy["up"]:
+            out.append(("danger", f"The proxy isn't running on 127.0.0.1:{port}. Claude Code sessions routed "
+                        "through airlock can't reach Anthropic until it runs; nothing is sent unfiltered. "
+                        "Start it with <code>airlock serve</code>, or let <code>airlock run --identity work "
+                        "-- claude</code> start it for one session."))
+        elif not proxy.get("airlock"):
+            out.append(("warn", f"Something that isn't airlock (or is an older airlock) is listening on port "
+                        f"{port}. Close that program, or run airlock on another port with "
+                        "<code>airlock serve --port N</code> and <code>airlock dashboard --proxy-port N</code>."))
+        elif proxy.get("mode") == "monitor":
+            out.append(("warn", "The proxy is in monitor mode: requests go out unchanged, and airlock only logs "
+                        "what it would have masked or blocked. To protect requests, restart it without "
+                        "<code>--monitor</code> and with <code>\"mode\": \"enforce\"</code> in config.json."))
+    failed = s["local_model_status"].get("failed", 0)
+    if failed:
+        out.append(("warn", f"The local model failed on {failed} request(s) in this period. Those were refused, "
+                    "or sent with rules only if the policy fails open. Run <code>airlock doctor</code> to see "
+                    "whether Ollama is up and the model is installed."))
+    return out
+
+
 def _when(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%b %d %H:%M")
 
 
-def _table(headers: list[str], rows: list[list[str]], empty: str) -> str:
+def _table(caption: str, headers: list[str], rows: list[list[str]], empty: str) -> str:
+    title = f"<h2>{html.escape(caption)}</h2>"
     if not rows:
-        return f'<p class="muted">{html.escape(empty)}</p>'
-    head = "".join(f"<th>{html.escape(h)}</th>" for h in headers)
+        return f'{title}<p class="muted">{html.escape(empty)}</p>'
+    head = "".join(f'<th scope="col">{html.escape(h)}</th>' for h in headers)
     body = "".join("<tr>" + "".join(f"<td>{html.escape(str(c))}</td>" for c in r) + "</tr>" for r in rows)
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+    return f"{title}<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def render(s: dict) -> str:
+def render(s: dict, proxy: dict | None = None, refresh: bool = True) -> str:
     st = s["local_model_status"]
     checked = st.get("ok", 0)
-    model_line = (f"{checked} of {s['requests']} requests checked by the local model and found sure"
-                  if s["requests"] else "no requests yet")
+    period = f"Last {s['days']:g} days."
+    model_line = (f"{checked} of {s['requests']} requests checked by the local model and found sure."
+                  if s["requests"] else "")
+    # the same names as the T3 dashboard in ui/
     tiles = [("Requests", s["requests"]), ("Sent", s["sent"]), ("Blocked", s["blocked"]),
-             ("Cross-identity flags", len(s["flags"])), ("Details seen in 2+ identities", s["shared_count"])]
-    tile_html = "".join(f'<div class="tile"><div class="n">{n}</div><div class="l">{html.escape(l)}</div></div>'
-                        for l, n in tiles)
-    masked = _table(["Type", "Masked"], [[t, n] for t, n in s["masked_by_type"].items()], "Nothing masked yet.")
-    kinds = _table(["Why", "Requests"], [[k, n] for k, n in s["blocked_by_kind"].items()], "Nothing blocked.")
-    status = _table(["Local model", "Requests"], [[k, n] for k, n in sorted(st.items())], "No requests yet.")
-    idents = _table(["Identity", "Requests"], [[k, n] for k, n in s["by_identity"].items()], "No requests yet.")
-    blocks = _table(["When", "Identity", "Reason"],
-                    [[_when(b["ts"]), b["identity"] or "", b["reason"][:160]] for b in s["recent_blocks"]],
+             ("Crossings", len(s["flags"])), ("Details seen under more than one identity", s["shared_count"])]
+    tile_html = "".join(f'<div class="tile"><dt>{html.escape(l)}</dt><dd>{n}</dd></div>' for l, n in tiles)
+    notices = "".join(f'<p class="notice {tone}" role="status">{text}</p>' for tone, text in _notices(s, proxy))
+    if s["requests"]:
+        masked = _table("Masked before sending", ["Type", "Masked"],
+                        [[t, n] for t, n in s["masked_by_type"].items()], "Nothing masked yet.")
+        kinds = _table("Why requests were blocked", ["Why", "Requests"],
+                       [[k, n] for k, n in s["blocked_by_kind"].items()], "Nothing blocked.")
+        status = _table("Local model", ["Verdict", "Requests"],
+                        [[MODEL_STATUS.get(k, k), n] for k, n in sorted(st.items())], "No requests yet.")
+        idents = _table("By identity", ["Identity", "Requests"],
+                        [[k if k != "?" else "unknown", n] for k, n in s["by_identity"].items()], "No requests yet.")
+        breakdown = f'<div class="grid"><div>{masked}</div><div>{kinds}</div><div>{status}</div><div>{idents}</div></div>'
+    else:
+        breakdown = ('<div class="empty"><h2>No requests yet</h2><p>Start Claude Code through airlock and its '
+                     'requests show up here:</p>'
+                     '<p><code>airlock run --identity work -- claude</code></p>'
+                     '<p class="muted">On Windows, from the airlock folder: '
+                     '<code>bin\\airlock.cmd run --identity work -- claude</code></p></div>')
+    blocks = _table("Recent blocks", ["When", "Identity", "Reason"],
+                    [[_when(b["ts"]), b["identity"] or "unknown", b["reason"][:160]] for b in s["recent_blocks"]],
                     "Nothing blocked.")
-    flags = _table(["When", "From", "To", "Via", "Action", "Detail"],
+    flags = _table("Crossings", ["When", "From", "To", "Via", "Action", "Detail"],
                    [[_when(f["ts"]), f["from_identity"], f["to_identity"], f["via"], f["action"], f["detail"]]
-                    for f in s["flags"]], "Nothing crossed over.")
+                    for f in s["flags"]], "No crossings: work and personal have stayed apart.")
     mon = s.get("monitor") or {}
     monitor_html = ""
     if mon.get("requests"):
-        rows = [[_when(b["ts"]), b["identity"] or "", b["reason"][:160]] for b in mon["recent"]]
-        monitor_html = (f'<h2>Monitor mode</h2><p>{mon["requests"]} request(s) went out unchanged in monitor mode. '
-                        f'{mon["would_block"]} would have been blocked; the masked counts above are what '
-                        'would have been masked.</p>'
-                        + _table(["When", "Identity", "Would block because"], rows, "Nothing would have been blocked."))
+        rows = [[_when(b["ts"]), b["identity"] or "unknown", b["reason"][:160]] for b in mon["recent"]]
+        monitor_html = (f'<section><h2>Monitor mode</h2><p>{mon["requests"]} request(s) went out unchanged in '
+                        f'monitor mode. {mon["would_block"]} would have been blocked; the masked counts below are '
+                        'what would have been masked.</p>'
+                        + _table("Would have been blocked", ["When", "Identity", "Why"], rows,
+                                 "Nothing would have been blocked.") + "</section>")
+    meta_refresh = '<meta http-equiv="refresh" content="10">' if refresh else ""
+    refresh_line = ('Refreshes every 10 seconds (<a href="/?refresh=0">pause</a>).' if refresh
+                    else 'Not refreshing (<a href="/">resume</a>).')
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">
+<html lang="en"><head><meta charset="utf-8">{meta_refresh}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>airlock</title>
 <style>
-:root {{ color-scheme: light dark; --muted: #777; --line: #8884; }}
+:root {{ color-scheme: light dark; --muted: #6b7280; --line: #8884; --warn: #8f5a00; --danger: #d1242f; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --muted: #a1aab5; --warn: #e2a93b; --danger: #ff5d55; }} }}
 body {{ font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 2rem auto; padding: 0 1rem; }}
 h1 {{ font-size: 1.4rem; margin: 0 }} h2 {{ font-size: 1.05rem; margin: 2rem 0 .5rem }}
+a {{ color: inherit }}
+code {{ font: .9em ui-monospace, monospace; padding: .05rem .3rem; border: 1px solid var(--line); border-radius: 4px }}
 .muted {{ color: var(--muted) }}
-.tiles {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .75rem; margin-top: 1.25rem }}
-.tile {{ border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem }}
-.n {{ font-size: 1.8rem; font-weight: 600 }} .l {{ color: var(--muted); font-size: .85rem }}
+.notice {{ border: 1px solid currentColor; border-radius: 8px; padding: .6rem .9rem; margin: 1rem 0 0 }}
+.notice.warn {{ color: var(--warn) }} .notice.danger {{ color: var(--danger) }}
+.tiles {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .75rem; margin: 1.25rem 0 0 }}
+.tile {{ border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; display: flex; flex-direction: column-reverse }}
+.tile dd {{ margin: 0; font-size: 1.8rem; font-weight: 600 }} .tile dt {{ color: var(--muted); font-size: .85rem }}
 .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1.5rem }}
+.empty {{ border: 1px dashed var(--line); border-radius: 8px; padding: .25rem 1rem 1rem; margin-top: 1.5rem }}
 table {{ border-collapse: collapse; width: 100% }}
 th, td {{ text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top }}
 th {{ font-weight: 600; font-size: .85rem }}
-</style></head><body>
+</style></head><body><main>
 <h1>airlock</h1>
-<p class="muted">Last {s['days']:g} days. {html.escape(model_line)}. No private values are shown here.
-Refreshes every 10 seconds. airlock {html.escape(s['version'])}.</p>
-<div class="tiles">{tile_html}</div>
+<p class="muted">{" ".join(x for x in (period, html.escape(model_line)) if x)} No private values are shown here.
+{refresh_line} airlock {html.escape(s['version'])}.</p>
+{notices}
+<dl class="tiles">{tile_html}</dl>
 {monitor_html}
-<div class="grid">
-<div><h2>Masked before sending</h2>{masked}</div>
-<div><h2>Why requests were blocked</h2>{kinds}</div>
-<div><h2>Local model</h2>{status}</div>
-<div><h2>By identity</h2>{idents}</div>
-</div>
-<h2>Recent blocks</h2>{blocks}
-<h2>Cross-identity flags</h2>{flags}
-</body></html>"""
+{breakdown}
+{blocks}
+{flags}
+</main></body></html>"""
 
 
-def make_handler(home: Path, port: int, days: float):
+def make_handler(home: Path, port: int, days: float, proxy_port: int | None = 8787):
     allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -194,15 +265,22 @@ def make_handler(home: Path, port: int, days: float):
             if path == "/api/summary":
                 return self._send(200, "application/json", json.dumps(summarize(home, days)).encode())
             if path == "/":
-                return self._send(200, "text/html; charset=utf-8", render(summarize(home, days)).encode())
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                proxy = proxy_state(proxy_port) if proxy_port else None
+                page = render(summarize(home, days), proxy, refresh="refresh=0" not in query.split("&"))
+                return self._send(200, "text/html; charset=utf-8", page.encode())
             return self._send(404, "text/plain", b"not found")
 
     return Handler
 
 
-def serve(home: Path, port: int, days: float, open_browser: bool) -> None:
+def serve(home: Path, port: int, days: float, open_browser: bool, proxy_port: int | None = 8787) -> None:
     from .proxy import _Server
-    srv = _Server(("127.0.0.1", port), make_handler(home, port, days))
+    try:
+        srv = _Server(("127.0.0.1", port), make_handler(home, port, days, proxy_port))
+    except OSError as e:
+        sys.exit(f"airlock: can't open the dashboard on port {port} ({e.strerror or e}). It may already be "
+                 f"running: open http://127.0.0.1:{port}/ or pick another port with --port.")
     url = f"http://127.0.0.1:{port}/"
     print(f"airlock: dashboard at {url} (Ctrl-C to stop)", file=sys.stderr, flush=True)
     if open_browser:
