@@ -10,12 +10,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.12"]
+        include:
+          - os: ubuntu-latest  # the oldest Python pyproject.toml allows
+            python: "3.10"
     runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Windows and path tests
         run: python tests/test_windows.py
       - name: Detection and audit tests
@@ -57,3 +62,25 @@ jobs:
           "$BIN/python" -c "import airlock, pathlib; n = len(list((pathlib.Path(airlock.__file__).parent / 'common').glob('*.txt'))); assert n == 5, n"
           set +e; "$BIN/airlock" doctor --json > doctor.json; set -e
           "$BIN/python" -c "import json; r = json.load(open('doctor.json')); assert r['checks'][0]['message'].startswith('airlock')"
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Type check
+        run: npm run typecheck
+      - name: Tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
