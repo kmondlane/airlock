@@ -6,6 +6,7 @@ and config refuses a non-loopback local model unless told otherwise.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import time
@@ -699,13 +700,22 @@ class LocalModel:
 
 
 def resolve(spans: list[Span]) -> list[Span]:
-    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones."""
+    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones.
+
+    What is kept never overlaps, so kept spans sorted by (start, end) are sorted by end too,
+    and the one kept span that could overlap a new one is found by bisecting the ends. A big
+    request has thousands of spans: checking each against all kept ones took seconds.
+    """
     rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.start)  # noqa: E731
     chosen: list[Span] = []
-    taken: list[tuple[int, int]] = []
+    starts: list[tuple[int, int]] = []  # (start, end) of what is kept, sorted
+    ends: list[int] = []                # their ends, in the same order
     for s in sorted(spans, key=rank):
-        if any(s.start < e and b < s.end for b, e in taken):
+        i = bisect.bisect_right(ends, s.start)  # the first kept span that ends after s starts
+        if i < len(ends) and starts[i][0] < s.end:
             continue
+        j = bisect.bisect_left(starts, (s.start, s.end))
+        starts.insert(j, (s.start, s.end))
+        ends.insert(j, s.end)
         chosen.append(s)
-        taken.append((s.start, s.end))
     return sorted(chosen, key=lambda s: s.start)

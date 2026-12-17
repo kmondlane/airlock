@@ -39,6 +39,7 @@ jobs:
           python tests/test_crossings.py
           python tests/test_coverage.py
           python tests/test_tools.py
+          python tests/test_performance.py
       - name: Offline end-to-end tests
         run: python tests/test_e2e.py
       - name: Demo walkthrough runs clean
