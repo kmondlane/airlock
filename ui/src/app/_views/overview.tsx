@@ -119,9 +119,10 @@ function ModelCell({ s }: { s: Status }) {
   });
   const lm = s.ollama;
   const loaded = lm.loaded.some((m) => m.name === lm.model || m.name === `${lm.model}:latest`);
-  const off = !s.policy.localModel;
+  const enabled = s.proxy.running?.localModel ?? s.policy.localModel;
+  const off = !enabled;
   const { tone, state, note, command } = modelState({
-    enabled: s.policy.localModel,
+    enabled,
     up: lm.up,
     hasModel: lm.hasModel,
     loaded,
@@ -167,7 +168,8 @@ function PolicyCell({ s }: { s: Status }) {
   const monitor = s.proxy.running?.mode === "monitor";
   const rows: [boolean, string, string][] = [
     ...(monitor ? ([[false, "", "Monitor mode: nothing is masked or blocked"]] as [boolean, string, string][]) : []),
-    [s.policy.failClosed, "Fails closed", "Fails open: sends with rules only if the model fails"],
+    // what the running proxy does (serve --fail-open overrides the file), else what the file says
+    [s.proxy.running?.failClosed ?? s.policy.failClosed, "Fails closed", "Fails open: sends with rules only if the model fails"],
     [s.policy.onCross === "block", "Blocks crossings", "Only warns on crossings"],
     [!s.policy.allowImages, "Withholds images and PDFs", "Sends images and PDFs unchecked"],
   ];
