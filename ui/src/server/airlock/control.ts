@@ -78,6 +78,38 @@ function getJson(port: number, url: string, headers: Record<string, string> = {}
   });
 }
 
+/**
+ * /airlock/health of whatever listens on the port: its JSON, null when it answered with something
+ * that isn't JSON (or refused the connection), or "silent" when it gave no answer in time. A busy or
+ * slow airlock is silent, not "something else", so it is never reported as another program.
+ */
+function health(port: number): Promise<Record<string, unknown> | null | "silent"> {
+  return new Promise((resolve) => {
+    let timedOut = false;
+    const req = http.get({ host: "127.0.0.1", port, path: "/airlock/health", agent: false, timeout: 2000 }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => {
+        text += d;
+        if (text.length > 10_000) req.destroy(); // not airlock
+      });
+      res.on("close", () => {
+        try {
+          const v = JSON.parse(text) as unknown;
+          resolve(v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+        } catch {
+          resolve(timedOut ? "silent" : null);
+        }
+      });
+    });
+    req.on("timeout", () => {
+      timedOut = true;
+      req.destroy();
+    });
+    req.on("error", () => resolve(timedOut ? "silent" : null));
+  });
+}
+
 /** The process id of the proxy we started, as told by that proxy itself, or null if it isn't there. */
 async function runningPid(m: Managed): Promise<number | null> {
   // like `airlock run`: don't show the token to a program that isn't airlock
@@ -98,8 +130,25 @@ export async function proxyStatus(port = 8787) {
   const mine = pid ? m : null;
   const p = mine?.port ?? port;
   const up = mine ? true : await portOpen(p);
+  // what the running proxy says about itself (no token needed); null if it isn't airlock
+  const h = up ? await health(p) : null;
+  const said = h === "silent" ? null : h;
+  const running =
+    said?.app === "airlock"
+      ? {
+          mode: said.mode === "monitor" ? ("monitor" as const) : ("enforce" as const),
+          failClosed: said.fail_closed !== false,
+          version: typeof said.version === "string" ? said.version : null,
+          // serve --no-llm runs rules only whatever the file says; null from airlocks that don't say
+          localModel: "local_model" in said ? said.local_model !== null : null,
+        }
+      : null;
   return {
     up,
+    /** something listens on the port, but it isn't airlock */
+    // a silent port is most likely a busy airlock: say nothing rather than "close that program"
+    foreign: up && !mine && h !== "silent" && running === null,
+    running,
     port: p,
     managed: Boolean(mine),
     upstream: mine?.upstream ?? null,
