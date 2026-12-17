@@ -268,6 +268,19 @@ class DashboardStates(Base):
             srv.server_close()
         self.assertEqual((state["up"], state["airlock"]), (True, False))
 
+    def test_silent_port_is_not_called_another_program(self):
+        quiet = socket.socket()  # accepts the connection, never answers: like a busy airlock
+        quiet.bind(("127.0.0.1", 0))
+        quiet.listen()
+        try:
+            state = dashboard.proxy_state(quiet.getsockname()[1])
+        finally:
+            quiet.close()
+        self.assertEqual((state["up"], state["airlock"]), (True, None))
+        page = dashboard.render(dashboard.summarize(self.tmp / "empty", days=7), state)
+        self.assertNotIn("isn't airlock", page)
+        self.assertNotIn("isn't running", page)
+
     def test_failed_model_and_unknown_identity_in_plain_words(self):
         home = self.tmp / "home"
         home.mkdir()

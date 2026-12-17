@@ -97,8 +97,9 @@ def summarize(home: Path, days: float = 7) -> dict:
 
 
 def proxy_state(port: int) -> dict:
-    """What listens on the proxy port: nothing, airlock (with its mode) or something else.
-    Asks /airlock/health, which needs no token and holds nothing private."""
+    """What listens on the proxy port: nothing, airlock (with its mode), something else, or
+    something that didn't answer in time ("airlock": None). Asks /airlock/health, which needs no
+    token and holds nothing private."""
     import http.client
     import socket
     try:  # on Windows a refused connection can take a couple of seconds, and ends in a timeout
@@ -111,6 +112,8 @@ def proxy_state(port: int) -> dict:
     try:
         conn.request("GET", "/airlock/health")
         out = json.loads(conn.getresponse().read(10_000))
+    except TimeoutError:  # most likely an airlock too busy to answer: don't call it another program
+        return {"port": port, "up": True, "airlock": None}
     except (OSError, ValueError, http.client.HTTPException):
         return {"port": port, "up": True, "airlock": False}
     finally:
@@ -135,7 +138,7 @@ def _notices(s: dict, proxy: dict | None) -> list[tuple[str, str]]:
                         "through airlock can't reach Anthropic until it runs; nothing is sent unfiltered. "
                         "Start it with <code>airlock serve</code>, or let <code>airlock run --identity work "
                         "-- claude</code> start it for one session."))
-        elif not proxy.get("airlock"):
+        elif proxy.get("airlock") is False:
             out.append(("warn", f"Something that isn't airlock (or is an older airlock) is listening on port "
                         f"{port}. Close that program, or run airlock on another port with "
                         "<code>airlock serve --port N</code> and <code>airlock dashboard --proxy-port N</code>."))
