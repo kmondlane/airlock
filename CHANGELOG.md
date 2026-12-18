@@ -34,6 +34,7 @@ Fixes
 - The dashboard won't save over a config file it can't read.
 - macOS: the proxy no longer waits up to half a minute on a reverse-DNS lookup before it listens.
 - When the API can't be reached, the error says why (no network, nothing listening, the HTTPS proxy refused, a certificate that can't be verified) and that nothing was sent. A stream the API cuts off now ends with an `error` event instead of looking like a whole answer, and a cut-off or unreadable non-streamed answer is a 502. A user name and password in `HTTPS_PROXY` are never shown, and an `HTTPS_PROXY` that isn't a usable address is a clear 502.
+- Connecting to the API (or through `HTTPS_PROXY`) gives up after 30 seconds with "no answer while connecting" and "Nothing was sent", instead of waiting 10 minutes. Once connected, the API still gets 10 minutes for each wait, for long answers and thinking.
 - When the local model fails, the refusal says which case it is (not running, model not pulled, too slow, unreadable reply) and what to do.
 - The `ui/` dashboard goes by the running proxy's settings (mode, fail-closed, `--fail-open`, `--no-llm`) instead of config.json, so its cards can't disagree with what the proxy does. A down local model is said to refuse requests only when the proxy fails closed, with `ollama serve` to copy. When the dashboard can't start the proxy it says why, and when config.json can't be read the Policy card says its rows are defaults.
 - Neither dashboard calls a busy or slow airlock "another program", and on Windows a closed proxy port reads as stopped.

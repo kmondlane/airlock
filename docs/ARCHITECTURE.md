@@ -125,6 +125,12 @@ writes it. If the connection breaks after the request was sent, the 502 says it 
 reached the API. A stream the API cuts off ends with an `error` event instead of looking whole,
 and a JSON answer is read in full first, so a cut-off one is a 502 rather than half an answer.
 
+Connecting (TCP, the HTTPS proxy's tunnel and TLS) gives up after 30 seconds
+(`CONNECT_TIMEOUT` in `proxy.py`) with "no answer while connecting". Once connected, each wait
+for the API's next bytes may last 10 minutes (`READ_TIMEOUT`), because a long answer or
+extended thinking can be quiet for minutes. The name lookup before connecting has the operating
+system's own limit.
+
 ### What gets a real value back
 
 | Where the placeholder is | Ordinary values | Secrets (API keys, tokens, passwords, private keys) |
