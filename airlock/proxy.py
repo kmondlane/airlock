@@ -48,11 +48,22 @@ HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection",
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
+# Seconds. Connecting (TCP, the HTTPS proxy's tunnel and TLS) is quick or it isn't going to work,
+# so a network that drops packets gets a clear 502 instead of ten minutes of nothing. Once
+# connected, the API can take minutes before its first byte or between two parts of an answer
+# (a long non-streamed answer, extended thinking), so each read may wait much longer.
+# The name lookup before connecting isn't covered: the operating system sets its own limit.
+CONNECT_TIMEOUT = 30.0
+READ_TIMEOUT = 600.0
+
+
 class BadProxySetting(ValueError):
     """HTTPS_PROXY is set to something that isn't a usable proxy address."""
 
 
-def _connect(upstream: str, timeout: float = 600) -> http.client.HTTPConnection:
+def _connect(upstream: str, timeout: float | None = None) -> http.client.HTTPConnection:
+    """A connection that isn't open yet; connect() is limited to `timeout` (CONNECT_TIMEOUT)."""
+    timeout = CONNECT_TIMEOUT if timeout is None else timeout
     u = urlparse(upstream)
     if u.scheme == "http":
         return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
@@ -338,6 +349,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                     engine.log(f"airlock: {why_unreachable(e, upstream)}")
                     return self._error(502, f"airlock: {why_unreachable(e, upstream)}. Nothing was sent.",
                                        "api_error")
+                conn.sock.settimeout(READ_TIMEOUT)  # connected: now the API may take its time
                 try:
                     conn.request(self.command, base_path + self.path, body=body, headers=headers)
                     resp = conn.getresponse()

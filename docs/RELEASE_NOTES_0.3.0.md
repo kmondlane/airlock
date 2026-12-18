@@ -49,7 +49,9 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
 
 **Clearer when something goes wrong**
 - When the API can't be reached, the error says why (no network, nothing listening, the HTTPS
-  proxy refused, a certificate that can't be verified) and that nothing was sent.
+  proxy refused, a certificate that can't be verified) and that nothing was sent. A connection
+  that gets no answer gives up after 30 seconds instead of 10 minutes; a slow answer once
+  connected still gets 10 minutes.
 - A stream the API cuts off ends with an `error` event instead of looking like a whole answer,
   and a cut-off non-streamed answer is a 502.
 - When the local model fails, the refusal says whether it isn't running, the model isn't pulled,

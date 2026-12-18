@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from airlock import detect  # noqa: E402
 from airlock.engine import Blocked  # noqa: E402
+from airlock import proxy  # noqa: E402
 from airlock.proxy import _Server, make_handler, why_unreachable  # noqa: E402
 from test_anthropic_shapes import accumulate, engine, events, fixture  # noqa: E402
 
@@ -155,6 +156,89 @@ class CantConnect(unittest.TestCase):
             self.assertIn("407", why)
             self.assertIn("through the HTTPS proxy",
                           why_unreachable(socket.timeout("timed out"), "https://api.anthropic.com"))
+
+
+@contextlib.contextmanager
+def timeouts(connect, read):
+    old = proxy.CONNECT_TIMEOUT, proxy.READ_TIMEOUT
+    proxy.CONNECT_TIMEOUT, proxy.READ_TIMEOUT = connect, read
+    try:
+        yield
+    finally:
+        proxy.CONNECT_TIMEOUT, proxy.READ_TIMEOUT = old
+
+
+@contextlib.contextmanager
+def silent_port():
+    """Accepts TCP connections (the OS does, from the listen queue) and never says a word."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+    try:
+        yield s.getsockname()[1]
+    finally:
+        s.close()
+
+
+class Slow(Upstream):
+    """Answers the documented plain message after a pause, like an API thinking before its first byte."""
+    pause = 1.5
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        time.sleep(self.pause)
+        body = fixture("message_text.json").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Timeouts(unittest.TestCase):
+    """Connecting gives up quickly; waiting for the API's answer doesn't."""
+
+    def test_defaults(self):
+        self.assertLessEqual(proxy.CONNECT_TIMEOUT, 60)
+        self.assertGreaterEqual(proxy.READ_TIMEOUT, 300)
+        self.assertEqual(proxy._connect("https://api.anthropic.com").timeout, proxy.CONNECT_TIMEOUT)
+
+    def test_tls_handshake_that_never_answers(self):
+        with silent_port() as port, https_proxy(None), timeouts(0.5, 600):
+            px = proxy_to(f"https://127.0.0.1:{port}")
+            t0 = time.time()
+            status, body = post(px)
+        self.assertLess(time.time() - t0, 10)
+        self.assertEqual(status, 502)
+        msg = json.loads(body)["error"]["message"]
+        self.assertIn("no answer while connecting to 127.0.0.1", msg)
+        self.assertIn("Nothing was sent", msg)
+
+    def test_https_proxy_that_never_answers_connect(self):
+        with silent_port() as port, https_proxy(f"http://127.0.0.1:{port}"), timeouts(0.5, 600):
+            px = proxy_to("https://api.anthropic.com")
+            t0 = time.time()
+            status, body = post(px)
+        self.assertLess(time.time() - t0, 10)
+        self.assertEqual(status, 502)
+        msg = json.loads(body)["error"]["message"]
+        self.assertIn("no answer while connecting to api.anthropic.com through the HTTPS proxy 127.0.0.1:", msg)
+
+    def test_slow_answer_isnt_held_to_the_connect_limit(self):
+        up = serve(Slow)
+        with timeouts(0.5, 600):
+            status, body = post(proxy_to(f"http://127.0.0.1:{up.server_port}"), stream=False)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["type"], "message")
+
+    def test_answer_slower_than_the_read_limit(self):
+        up = serve(Slow)
+        with timeouts(5, 0.5):
+            status, body = post(proxy_to(f"http://127.0.0.1:{up.server_port}"), stream=False)
+        self.assertEqual(status, 502)
+        msg = json.loads(body)["error"]["message"]
+        self.assertIn("broke before it answered (timed out)", msg)
+        self.assertIn("may have reached the API", msg)
 
 
 class CutOff(unittest.TestCase):
