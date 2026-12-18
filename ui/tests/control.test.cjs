@@ -136,3 +136,23 @@ test("the running proxy's own mode and fail-closed setting are read from it", as
   assert.equal(s.foreign, false);
   assert.deepEqual(s.running, { mode: "monitor", failClosed: false, version: "0.3.0", localModel: false });
 });
+
+test("a stopped proxy counts the airlock run sessions that need it", async () => {
+  const port = await freePort();
+  const runs = path.join(home, "runs");
+  fs.rmSync(runs, { recursive: true, force: true });
+  assert.equal((await proxyStatus(port)).runs, 0);
+  const ended = spawn(process.execPath, ["-e", ""]);
+  await new Promise((r) => ended.once("exit", r));
+  fs.mkdirSync(runs, { recursive: true });
+  const mark = (/** @type {string} */ name, /** @type {unknown} */ r) => fs.writeFileSync(path.join(runs, name), JSON.stringify(r));
+  mark(`${ended.pid}.json`, { pid: ended.pid, port });
+  mark(`${process.pid}-other.json`, { pid: process.pid, port: port + 1 });
+  mark("junk.json", "not a marker");
+  assert.equal((await proxyStatus(port)).runs, 0, "ended sessions and other ports don't count");
+  mark(`${process.pid}.json`, { pid: process.pid, port, identity: "work" });
+  assert.equal((await proxyStatus(port)).runs, 1);
+  await listen(port, (_, res) => res.end(JSON.stringify({ ok: true, app: "airlock", mode: "enforce" })));
+  assert.equal((await proxyStatus(port)).runs, null, "a running proxy doesn't need the count");
+  fs.rmSync(runs, { recursive: true, force: true });
+});

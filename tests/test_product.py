@@ -256,6 +256,45 @@ class DashboardStates(Base):
         fine = {"port": 8787, "up": True, "airlock": True, "mode": "enforce"}
         self.assertNotIn('class="notice', dashboard.render(s, fine))
 
+    def test_a_stopped_proxy_alarms_only_when_a_run_session_needs_it(self):
+        from airlock import runs
+        home = self.tmp / "home"
+        s = dashboard.summarize(self.tmp / "empty", days=7)
+        port = free_port()
+        idle = dashboard.proxy_state(port, home)
+        self.assertEqual(idle, {"port": port, "up": False, "runs": 0})
+        page = dashboard.render(s, idle)
+        self.assertIn("no <code>airlock run</code> session is open", page)
+        self.assertNotIn('class="notice danger', page)
+        mine = runs.register(home, port, "work")  # this test's own process stands in for a session
+        try:
+            other_port = runs.open_runs(home, port + 1 if port < 65535 else port - 1)
+            self.assertEqual(other_port, [], "a session on another port doesn't need this one")
+            needed = dashboard.proxy_state(port, home)
+            self.assertEqual(needed["runs"], 1)
+            page = dashboard.render(s, needed)
+            self.assertIn('class="notice danger', page)
+            self.assertIn("1 <code>airlock run</code> session(s) need it", page)
+            self.assertIn(f"airlock serve --port {port}", page)
+        finally:
+            runs.unregister(mine)
+        self.assertFalse(mine.exists())
+
+    def test_ended_sessions_are_pruned(self):
+        from airlock import runs
+        home = self.tmp / "home"
+        (home / "runs").mkdir(parents=True)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        stale = home / "runs" / f"{dead.pid}.json"
+        stale.write_text(json.dumps({"pid": dead.pid, "port": 8787}), encoding="utf-8")
+        (home / "runs" / "junk.json").write_text("not json", encoding="utf-8")
+        self.assertFalse(runs.pid_alive(dead.pid))
+        self.assertTrue(runs.pid_alive(os.getpid()))
+        self.assertEqual(runs.open_runs(home, 8787), [])
+        self.assertFalse(stale.exists())
+        self.assertTrue((home / "runs" / "junk.json").exists(), "files that aren't markers are left alone")
+
     def test_proxy_state_of_another_program(self):
         import http.server
         import threading
@@ -287,10 +326,22 @@ class DashboardStates(Base):
         append_audit(home, {"ts": time.time(), "path": "/v1/messages", "redacted": {}, "local_model": False,
                             "local_model_status": "failed", "blocked": "airlock: local model failed: URLError."})
         page = dashboard.render(dashboard.summarize(home, days=7))
-        self.assertIn("The local model failed on 1 request(s)", page)
+        self.assertIn("The local model failed on 1 request(s) in this period: 1 refused.", page)
         self.assertIn("airlock doctor", page)
         self.assertIn("<td>failed</td>", page)
         self.assertIn("<td>unknown</td>", page)
+
+    def test_failed_model_in_monitor_mode_says_what_went_out(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        base = {"path": "/v1/messages", "redacted": {}, "local_model": False, "local_model_status": "failed"}
+        append_audit(home, {**base, "ts": time.time(), "blocked": None, "mode": "monitor",
+                            "would_block": "airlock: local model failed: URLError."})
+        append_audit(home, {**base, "ts": time.time(), "blocked": None})
+        page = dashboard.render(dashboard.summarize(home, days=7))
+        self.assertIn("failed on 2 request(s) in this period: 1 sent with rules only (the policy fails open); "
+                      "1 sent unchanged in monitor mode", page)
+        self.assertNotIn("refused", page.split("failed on 2")[1].split("</p>")[0])
 
     def test_busy_port_says_so(self):
         busy = socket.socket()
@@ -314,9 +365,21 @@ class RunStartsProxy(Base):
         self.assertIn(f"http://127.0.0.1:{port}", out.stdout)
         self.assertIn("x-airlock-identity: work", out.stdout)
         self.assertIn("started the proxy for this session", out.stderr)
+        self.assertEqual(list((self.tmp / "home" / "runs").glob("*.json")), [], "the session's marker is gone")
         time.sleep(0.5)
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
+
+    def test_run_marks_its_session_open_while_the_command_runs(self):
+        port = free_port()
+        home = self.tmp / "home"
+        show = ("import json, os, pathlib; d = pathlib.Path(os.environ['AIRLOCK_HOME']) / 'runs'; "
+                "print(json.dumps([json.loads(f.read_text()) for f in d.glob('*.json')]))")
+        out = self.airlock("run", "--port", str(port), "--identity", "work", "--", sys.executable, "-c", show)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        seen = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual([(r["port"], r["identity"]) for r in seen], [(port, "work")])
+        self.assertEqual(list((home / "runs").glob("*.json")), [])
 
     def test_no_start_fails_when_nothing_listens(self):
         out = self.airlock("run", "--no-start", "--port", str(free_port()), "--", sys.executable, "-c", "pass")

@@ -18,6 +18,7 @@ is in `airlock/`, uses only the Python standard library, and runs on your machin
 | `ask.py` | `airlock ask`, the strict mode where only a generic question goes to the cloud. |
 | `admin.py` | `airlock init` and `airlock doctor`. |
 | `dashboard.py` | The built-in dashboard page and the summary numbers, read from the audit log and the ledger. |
+| `runs.py` | Which `airlock run` sessions are open, so both dashboards only call a stopped proxy a problem when a session needs it. |
 | `common/` | License texts (MIT, ISC, BSD, Apache 2.0, MPL) whose passages never count as a crossing. |
 | `data/` | A list of given names used by the name rules. |
 
@@ -154,6 +155,7 @@ reaches the tool as `[[SECRET_1]]`.
 | `~/.airlock/token` | the secret every request must carry | |
 | `~/.airlock/audit.jsonl` | per request: identity, counts by type, placeholder names, whether the local model was sure, why it was refused | the values |
 | `~/.airlock/ledger.db` | keyed hashes of values and passages per identity, your exceptions, crossing events | the values |
+| `~/.airlock/runs/<pid>.json` | one per open `airlock run` session: process id, proxy port, identity name, start time. Removed when the session ends, or skipped once its process is gone | anything the session sends |
 | memory only | each session's vault (value to placeholder), the local model's cache | |
 
 The vaults live only in the proxy's memory, so restarting the proxy starts every session's

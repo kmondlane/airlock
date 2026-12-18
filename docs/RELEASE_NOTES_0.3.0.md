@@ -42,6 +42,10 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   said to refuse requests when the proxy fails closed. `airlock dashboard` now says when the
   proxy isn't running, is in monitor mode, or another program holds its port, with the command
   that fixes each.
+- A stopped proxy is only shown as a problem when an `airlock run` session needs it. With no
+  session open, both dashboards say it's off and nothing needs it, since `airlock run` starts
+  it for each session. `airlock dashboard` also says what happened to requests the local model
+  failed on: refused, sent with rules only, or sent unchanged in monitor mode.
 
 **Clearer when something goes wrong**
 - When the API can't be reached, the error says why (no network, nothing listening, the HTTPS

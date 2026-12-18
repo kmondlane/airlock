@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { useStatus } from "~/app/_components/shell";
-import { modelState, proxyNote, requestOutcome } from "~/app/_components/states";
+import { modelState, proxyLook, proxyNote, requestOutcome } from "~/app/_components/states";
 import {
   Badge,
   Button,
@@ -66,6 +66,7 @@ function ProxyCell({ s, stale }: { s: Status; stale: boolean }) {
   const restart = api.airlock.restartProxy.useMutation(opts);
   const now = useNow(5000);
   const p = s.proxy;
+  const look = proxyLook({ ...p, root: s.root, mode: p.running?.mode ?? null });
   const err = start.error ?? stop.error ?? restart.error;
   return (
     <div className="flex flex-col gap-3 p-4">
@@ -73,13 +74,8 @@ function ProxyCell({ s, stale }: { s: Status; stale: boolean }) {
         <Power className="size-3.5" /> Proxy
       </div>
       <div className="flex items-center gap-2.5">
-        <Dot
-          tone={stale ? "idle" : p.foreign ? "warn" : !p.up ? "danger" : p.running?.mode === "monitor" ? "warn" : "ok"}
-          pulse={p.up && !p.foreign && !stale}
-        />
-        <span className="text-[17px] font-semibold">
-          {p.foreign ? "Port in use" : !p.up ? "Stopped" : p.running?.mode === "monitor" ? "Monitoring" : "Running"}
-        </span>
+        <Dot tone={stale ? "idle" : look.tone} pulse={p.up && !p.foreign && !stale} />
+        <span className="text-[17px] font-semibold">{look.label}</span>
         <span className="font-mono text-[12px] text-faint">127.0.0.1:{p.port}</span>
       </div>
       <p className="text-[12px] text-muted">
