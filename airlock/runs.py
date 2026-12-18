@@ -20,15 +20,24 @@ def pid_alive(pid: int) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
     if sys.platform == "win32":
-        # os.kill(pid, 0) would end the process on Windows: ask for its exit code instead
+        # os.kill(pid, 0) would end the process on Windows: ask for its exit code instead.
+        # Only "no such process" counts as gone; any other failure keeps the session open,
+        # because pruning a live session's file would hide that it needs the proxy.
         import ctypes
-        k32 = ctypes.windll.kernel32
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
         h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
-            return k32.GetLastError() == 5  # access denied: it exists, it just isn't ours
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no process has this id
         try:
-            code = ctypes.c_ulong()
-            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
         finally:
             k32.CloseHandle(h)
     try:
