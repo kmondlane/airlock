@@ -2,7 +2,17 @@ import "server-only";
 
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -124,6 +134,38 @@ async function runningPid(m: Managed): Promise<number | null> {
   return r?.instance === m.instance && Number.isInteger(r.pid) && (r.pid as number) > 0 ? (r.pid as number) : null;
 }
 
+/**
+ * How many `airlock run` sessions are open on this port: each writes ~/.airlock/runs/<pid>.json
+ * while its command runs (see airlock/runs.py). A file whose process is gone doesn't count; the
+ * Python side removes it. A reused process id can count a closed session, which only means the
+ * dashboard warns as it would without these files.
+ */
+export function openRuns(port: number): number {
+  const dir = path.join(HOME, "runs");
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith(".json"));
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const name of names) {
+    try {
+      const r = JSON.parse(readFileSync(path.join(dir, name), "utf8")) as { pid?: unknown; port?: unknown };
+      if (r.port !== port || !Number.isInteger(r.pid) || (r.pid as number) <= 0) continue;
+      try {
+        process.kill(r.pid as number, 0); // signal 0 only asks whether the process exists
+        n++;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EPERM") n++; // it exists, it just isn't ours
+      }
+    } catch {
+      // being written, or not a marker: skip it
+    }
+  }
+  return n;
+}
+
 export async function proxyStatus(port = 8787) {
   const m = managed();
   const pid = m && (await runningPid(m));
@@ -155,6 +197,8 @@ export async function proxyStatus(port = 8787) {
     startedAt: mine?.startedAt ?? null,
     pid: pid ?? null,
     canStart: hasPackage(),
+    /** `airlock run` sessions open on this port while it is down: the ones that need it */
+    runs: up ? null : openRuns(p),
   };
 }
 

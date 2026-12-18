@@ -87,7 +87,17 @@ export type ProxyInput = {
   port?: number;
   foreign?: boolean;
   mode?: "enforce" | "monitor" | null;
+  /** open `airlock run` sessions while it is down; null or missing when unknown */
+  runs?: number | null;
 };
+
+/** The proxy's state in a word and its tone: red only when something needs it and can't reach it. */
+export function proxyLook(p: ProxyInput): { tone: Tone; label: string } {
+  if (p.foreign) return { tone: "warn", label: "Port in use" };
+  if (p.up) return p.mode === "monitor" ? { tone: "warn", label: "Monitoring" } : { tone: "ok", label: "Running" };
+  if (p.runs === 0) return { tone: "idle", label: "Off" };
+  return { tone: "danger", label: "Stopped" };
+}
 
 /** The sentence under the proxy's state. */
 export function proxyNote(p: ProxyInput, started: string): string {
@@ -99,8 +109,12 @@ export function proxyNote(p: ProxyInput, started: string): string {
     return p.managed
       ? `Started from this dashboard${started ? ` ${started}` : ""}.`
       : "Started outside the dashboard. Stop or restart it from its own terminal.";
+  if (p.runs === 0)
+    return "No airlock run session is open, so nothing needs it now. airlock run starts it for its session and stops it afterwards; start it here if you point Claude Code at airlock yourself.";
   if (!p.canStart)
     return `The dashboard can't start it: there is no airlock package at ${p.root}. Set AIRLOCK_ROOT to the airlock folder and restart the dashboard, or start the proxy yourself with the command below.`;
+  if (p.runs)
+    return `${p.runs} airlock run session${p.runs === 1 ? " needs" : "s need"} it and can't reach Anthropic until it runs. Nothing is sent unfiltered.`;
   return "Claude Code sessions routed through airlock can't reach Anthropic until it runs. Nothing is sent unfiltered.";
 }
 

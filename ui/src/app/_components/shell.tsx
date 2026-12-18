@@ -14,7 +14,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { api } from "~/trpc/react";
-import { modelState } from "./states";
+import { modelState, proxyLook } from "./states";
 import { cx, Dot } from "./ui";
 
 const NAV = [
@@ -71,13 +71,14 @@ function SidebarStatus() {
     failClosed: data.proxy.running?.failClosed ?? data.policy.failClosed,
     monitor: data.proxy.running?.mode === "monitor",
   });
+  const proxy = proxyLook({ ...data.proxy, root: data.root, mode: data.proxy.running?.mode ?? null });
   return (
     <>
       <ServiceLine
         label="Proxy"
-        tone={data.proxy.up ? "ok" : "danger"}
+        tone={proxy.tone}
         pulse={data.proxy.up}
-        detail={data.proxy.up ? `127.0.0.1:${data.proxy.port}` : "not running"}
+        detail={data.proxy.up ? `127.0.0.1:${data.proxy.port}` : data.proxy.runs === 0 ? "off, no session needs it" : "not running"}
       />
       <ServiceLine label="Local model" tone={model.tone} detail={model.short} />
     </>

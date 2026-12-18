@@ -1,0 +1,85 @@
+"""Which `airlock run` sessions are open, so the dashboards can tell "the proxy is down and a
+session needs it" from "the proxy is down because nothing is running".
+
+`airlock run` writes ~/.airlock/runs/<pid>.json while its command runs. On macOS and Linux run
+execs the command, so the file keeps that pid (now Claude Code's) and nobody removes it: a file
+whose process is gone is simply skipped, and pruned. A process id the system has since given to
+another program makes a closed session look open; the dashboards then warn as they did before
+these files existed, which is the safe side to be wrong on.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        # os.kill(pid, 0) would end the process on Windows: ask for its exit code instead
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return k32.GetLastError() == 5  # access denied: it exists, it just isn't ours
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def register(home: Path, port: int, identity: str | None) -> Path | None:
+    """Note this session as open. Never stops `run`: the dashboards just know less without it."""
+    try:
+        d = home / "runs"
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        f = d / f"{os.getpid()}.json"
+        f.write_text(json.dumps({"pid": os.getpid(), "port": port, "identity": identity,
+                                 "started": time.time()}), encoding="utf-8")
+        return f
+    except OSError:
+        return None
+
+
+def unregister(f: Path | None) -> None:
+    if f is not None:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def open_runs(home: Path, port: int | None = None) -> list[dict]:
+    """Sessions whose process is still there, on `port` if given. Removes files of ended ones."""
+    out = []
+    d = home / "runs"
+    try:
+        files = sorted(d.glob("*.json"))
+    except OSError:
+        return out
+    for f in files:
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+            pid = int(r["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # being written, or not ours: leave it
+        if not pid_alive(pid):
+            unregister(f)
+            continue
+        if port is None or r.get("port") == port:
+            out.append(r)
+    return out

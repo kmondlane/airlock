@@ -16,7 +16,7 @@ require.extensions[".ts"] = (m, file) =>
 
 const modulePath = "../src/app/_components/states.ts";
 /** @type {import("../src/app/_components/states")} */
-const { modelState, proxyNote, requestOutcome } = require(modulePath);
+const { modelState, proxyLook, proxyNote, requestOutcome } = require(modulePath);
 
 const base = {
   enabled: true,
@@ -74,6 +74,20 @@ test("proxy notes for monitor mode and a port held by another program", () => {
   const p = { up: true, managed: false, canStart: true, root: "/r", port: 8787 };
   assert.match(proxyNote({ ...p, mode: "monitor" }, ""), /go out unchanged/);
   assert.match(proxyNote({ ...p, foreign: true }, ""), /isn't airlock.*8787/);
+});
+
+test("a stopped proxy is red only when an airlock run session needs it", () => {
+  const down = { up: false, managed: false, canStart: true, root: "/r", port: 8787 };
+  assert.deepEqual(proxyLook({ ...down, runs: 0 }), { tone: "idle", label: "Off" });
+  assert.match(proxyNote({ ...down, runs: 0 }, ""), /No airlock run session is open/);
+  assert.deepEqual(proxyLook({ ...down, runs: 2 }), { tone: "danger", label: "Stopped" });
+  assert.match(proxyNote({ ...down, runs: 2 }, ""), /2 airlock run sessions need it/);
+  assert.match(proxyNote({ ...down, runs: 1 }, ""), /1 airlock run session needs it/);
+  // sessions unknown: warn as before
+  assert.equal(proxyLook({ ...down, runs: null }).tone, "danger");
+  assert.match(proxyNote(down, ""), /can't reach Anthropic/);
+  assert.deepEqual(proxyLook({ ...down, up: true, mode: "monitor" }), { tone: "warn", label: "Monitoring" });
+  assert.deepEqual(proxyLook({ ...down, up: true, foreign: true }), { tone: "warn", label: "Port in use" });
 });
 
 test("request outcome labels", () => {
