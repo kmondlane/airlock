@@ -64,6 +64,12 @@ def summarize(home: Path, days: float = 7) -> dict:
         if s is None:  # entries written before local_model_status existed
             s = "ok" if e.get("local_model") else "off"
         status[s] += 1
+    # what happened to requests the local model failed on: refused, sent with rules only (the
+    # policy failed open), or sent unchanged because the proxy only monitored
+    failed = [e for e in entries if e.get("local_model_status") == "failed"]
+    model_failed = {"refused": sum(1 for e in failed if e.get("blocked")),
+                    "monitor": sum(1 for e in failed if not e.get("blocked") and e.get("mode") == "monitor")}
+    model_failed["rules_only"] = len(failed) - model_failed["refused"] - model_failed["monitor"]
     by_identity: Counter = Counter(e.get("identity") or "?" for e in entries)
     monitored = [e for e in entries if e.get("mode") == "monitor"]
     would = [e for e in monitored if e.get("would_block")]
@@ -83,6 +89,7 @@ def summarize(home: Path, days: float = 7) -> dict:
         "masked_by_type": dict(masked.most_common()),
         "images_dropped": sum(e.get("images_dropped") or 0 for e in entries),
         "local_model_status": dict(status),
+        "local_model_failed": model_failed,
         "by_identity": dict(by_identity),
         "recent_blocks": [{"ts": e["ts"], "identity": e.get("identity"), "reason": e["blocked"]}
                           for e in blocked[-20:]][::-1],
@@ -96,16 +103,20 @@ def summarize(home: Path, days: float = 7) -> dict:
     }
 
 
-def proxy_state(port: int) -> dict:
+def proxy_state(port: int, home: Path | None = None) -> dict:
     """What listens on the proxy port: nothing, airlock (with its mode), something else, or
     something that didn't answer in time ("airlock": None). Asks /airlock/health, which needs no
-    token and holds nothing private."""
+    token and holds nothing private. When nothing listens and `home` is given, "runs" counts the
+    `airlock run` sessions open on that port: the ones that need it."""
     import http.client
     import socket
     try:  # on Windows a refused connection can take a couple of seconds, and ends in a timeout
         sock = socket.create_connection(("127.0.0.1", port), timeout=3)
     except OSError:
-        return {"port": port, "up": False}
+        if home is None:
+            return {"port": port, "up": False}
+        from .runs import open_runs
+        return {"port": port, "up": False, "runs": len(open_runs(home, port))}
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1.5)
     conn.sock = sock
     sock.settimeout(1.5)
@@ -133,7 +144,17 @@ def _notices(s: dict, proxy: dict | None) -> list[tuple[str, str]]:
     out = []
     if proxy is not None:
         port = proxy["port"]
-        if not proxy["up"]:
+        runs = proxy.get("runs")
+        if not proxy["up"] and runs:
+            out.append(("danger", f"The proxy isn't running on 127.0.0.1:{port}, and {runs} <code>airlock run</code> "
+                        f"session(s) need it. They can't reach Anthropic until it runs; nothing is sent "
+                        f"unfiltered. Start it with <code>airlock serve --port {port}</code>."))
+        elif not proxy["up"] and runs == 0:
+            out.append(("info", f"The proxy isn't running on 127.0.0.1:{port}, and no <code>airlock run</code> "
+                        "session is open, so nothing needs it now. <code>airlock run --identity work -- claude"
+                        "</code> starts it for its session and stops it afterwards. If you point Claude Code "
+                        "at airlock yourself, start it with <code>airlock serve</code>."))
+        elif not proxy["up"]:  # sessions unknown
             out.append(("danger", f"The proxy isn't running on 127.0.0.1:{port}. Claude Code sessions routed "
                         "through airlock can't reach Anthropic until it runs; nothing is sent unfiltered. "
                         "Start it with <code>airlock serve</code>, or let <code>airlock run --identity work "
@@ -148,9 +169,16 @@ def _notices(s: dict, proxy: dict | None) -> list[tuple[str, str]]:
                         "<code>--monitor</code> and with <code>\"mode\": \"enforce\"</code> in config.json."))
     failed = s["local_model_status"].get("failed", 0)
     if failed:
-        out.append(("warn", f"The local model failed on {failed} request(s) in this period. Those were refused, "
-                    "or sent with rules only if the policy fails open. Run <code>airlock doctor</code> to see "
-                    "whether Ollama is up and the model is installed."))
+        how = s.get("local_model_failed") or {}
+        parts = [f"{n} {what}" for n, what in (
+            (how.get("refused", 0), "refused"),
+            (how.get("rules_only", 0), "sent with rules only (the policy fails open)"),
+            (how.get("monitor", 0), "sent unchanged in monitor mode, so the log can't show what the model "
+                                    "would have caught in them"),
+        ) if n]
+        what = ("; ".join(parts) if parts else "refused, or sent with rules only if the policy fails open")
+        out.append(("warn", f"The local model failed on {failed} request(s) in this period: {what}. Run "
+                    "<code>airlock doctor</code> to see whether Ollama is up and the model is installed."))
     return out
 
 
@@ -226,6 +254,7 @@ code {{ font: .9em ui-monospace, monospace; padding: .05rem .3rem; border: 1px s
 .muted {{ color: var(--muted) }}
 .notice {{ border: 1px solid currentColor; border-radius: 8px; padding: .6rem .9rem; margin: 1rem 0 0 }}
 .notice.warn {{ color: var(--warn) }} .notice.danger {{ color: var(--danger) }}
+.notice.info {{ color: var(--muted) }}
 .tiles {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .75rem; margin: 1.25rem 0 0 }}
 .tile {{ border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; display: flex; flex-direction: column-reverse }}
 .tile dd {{ margin: 0; font-size: 1.8rem; font-weight: 600 }} .tile dt {{ color: var(--muted); font-size: .85rem }}
@@ -274,7 +303,7 @@ def make_handler(home: Path, port: int, days: float, proxy_port: int | None = 87
                 return self._send(200, "application/json", json.dumps(summarize(home, days)).encode())
             if path == "/":
                 query = self.path.split("?", 1)[1] if "?" in self.path else ""
-                proxy = proxy_state(proxy_port) if proxy_port else None
+                proxy = proxy_state(proxy_port, home) if proxy_port else None
                 page = render(summarize(home, days), proxy, refresh="refresh=0" not in query.split("&"))
                 return self._send(200, "text/html; charset=utf-8", page.encode())
             return self._send(404, "text/plain", b"not found")

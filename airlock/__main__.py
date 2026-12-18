@@ -168,11 +168,19 @@ def cmd_run(args):
     env = dict(os.environ, ANTHROPIC_BASE_URL=url,
                ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
+    from . import runs
+    # so the dashboards know a session needs the proxy; on macOS/Linux the exec keeps this pid
+    marker = runs.register(cfgmod.HOME, args.port, identity)
     if not started:
-        sys.exit(osutil.launch(cmd, env))
+        try:
+            rc = osutil.launch(cmd, env)
+        finally:
+            runs.unregister(marker)
+        sys.exit(rc)
     try:  # wait for the command (no exec) so the proxy we started can be stopped afterwards
         rc = osutil.launch(cmd, env, windows=True)
     finally:
+        runs.unregister(marker)
         started.terminate()
         try:
             started.wait(5)
