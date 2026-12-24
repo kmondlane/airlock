@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import osutil
-from .osutil import norm_path, path_within
+from .osutil import norm_path, on_network_share, path_within
 
 HOME = Path(os.environ.get("AIRLOCK_HOME", "~/.airlock")).expanduser()
 
@@ -93,9 +93,10 @@ class Config:
         # Config paths are stored resolved, so try the folder as sent and as
         # resolved on this machine (symlinks such as macOS /var -> /private/var,
         # or Windows 8.3 short names like RUNNER~1).
+        # A network share is only compared as text: the folder's name comes from the request.
         cands = [cwd]
         try:
-            real = str(Path(cwd).expanduser().resolve())
+            real = cwd if on_network_share(cwd) else str(Path(cwd).expanduser().resolve())
             if real != cwd:
                 cands.append(real)
         except (OSError, RuntimeError, ValueError):

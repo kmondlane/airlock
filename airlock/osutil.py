@@ -169,6 +169,11 @@ def find_program(name: str, windows: bool | None = None) -> str | None:
     return None
 
 
+def on_network_share(p: str) -> bool:
+    r"""\\server\share, also written with / or as \??\UNC\server. Opening one signs you in to that server."""
+    return bool(re.match(r"[\\/]{2}|[\\/]\?\?[\\/]", p.strip().strip("\"'")))
+
+
 def git_author() -> list[str]:
     """The name and address git puts on your commits in every repo that doesn't set its own."""
     out = []

@@ -29,6 +29,8 @@ Safer
 - `airlock run` and the `ui/` dashboard check that whatever answers on the port knows your token before they send it.
 - When two finds overlap, everything they cover is masked, not only the one that won: with `MAIL_DOMAIN=mail.acme.example` in `.env`, `dana@mail.acme.example` is masked whole.
 - A denylist term in another case, an account email in another case or a custom rule's match is blocked in the other identity every time, not only the first.
+- A working folder on a network share is compared with your configured folders by name only, never opened.
+- A value goes back into a call to a tool that offers it only when the tool's definition has the value itself, not just its placeholder.
 - License texts, your global git author and Claude's commit trailer don't count as crossings, and an installed copy now ships those license texts (#8).
 - A request body the proxy can't size (chunked, or a bad Content-Length) is refused with 411 instead of being answered unchecked (#9).
 - A secret that crosses identities shows only its type and id, never its first and last characters (#10).

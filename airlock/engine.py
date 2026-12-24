@@ -337,7 +337,7 @@ class Engine:
 
     def _load_session_env(self, cwd: str | None, session: str) -> None:
         """The .env files of the folder a session works in, which may not be in the config."""
-        if not cwd or cwd.startswith(("\\\\", "//")):  # never reach out to a network share
+        if not cwd or osutil.on_network_share(cwd):  # never reach out to one
             return
         folder = Path(osutil.norm_path(cwd) if osutil.IS_WINDOWS else cwd)
         with self._env_lock:  # the session's other requests wait until the values are known

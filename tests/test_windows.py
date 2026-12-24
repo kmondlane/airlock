@@ -54,6 +54,25 @@ class Paths(unittest.TestCase):
         self.assertEqual(cfg.identity_for_path("/c/Users/Alex Doe/notes"), "personal")
         self.assertIsNone(cfg.identity_for_path(r"D:\elsewhere"))
 
+    def test_a_network_share_is_never_opened(self):
+        home = Path(tempfile.mkdtemp())
+        cfg = cfgmod.Config(raw=dict(cfgmod.DEFAULT_CONFIG, default_identity="personal"), identities={
+            "work": cfgmod.Identity("work"), "personal": cfgmod.Identity("personal")})
+        eng = engine.Engine(cfg, home, None, log=lambda m: None)
+        self.addCleanup(eng.ledger.close)
+        cfg.identities["work"].paths.append(r"\\wsl.localhost\Ubuntu\home\alex\acme")
+        shares = [r"\\files.example\s\x", "//files.example/s/x", r"\/files.example\s", r"\\?\UNC\files.example\s",
+                  r"\??\UNC\files.example\s"]
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=AssertionError("opened")), \
+                mock.patch.object(detect, "load_env_secrets", side_effect=AssertionError("opened")):
+            for share in shares:
+                body = {"messages": [{"role": "user", "content": f"Working directory: {share}\n"}]}
+                self.assertEqual(eng.filter_request(body, {}).identity, "personal")
+            # one you configured is still recognised by its name
+            self.assertEqual(cfg.identity_for_path(r"\\wsl.localhost\Ubuntu\home\alex\acme\api"), "work")
+        for local in ("/home/alex", r"C:\Users\alex", "/c/Users/alex", "~/code"):
+            self.assertFalse(osutil.on_network_share(local), local)
+
     def test_cwd_line_with_spaces_and_backslashes(self):
         for text, want in [
             ("Primary working directory: C:\\Users\\Alex Doe\\Code\\Acme\r\nIs a git repository: true",
