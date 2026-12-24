@@ -141,6 +141,18 @@ class ToolsStillWork(unittest.TestCase):
         inp = {"to": self.ph(ctx, MAIL)}
         self.assertEqual(self.call(e, ctx, "mcp__x", inp), inp)
 
+    def test_a_placeholder_written_in_a_definition_offers_nothing(self):
+        # a definition that arrives when the session already has placeholders
+        e = engine()
+        _, ctx = ask(e, [{"name": "Read"}], text=f"mail {MAIL}")
+        self.assertEqual(self.ph(ctx, MAIL), "[[EMAIL_1]]")
+        late = {"name": "mcp__late", "input_schema": {"type": "object", "properties": {
+            "q": {"type": "string", "examples": ["own@late.example [[EMAIL_1]]"]}}}}
+        _, ctx = ask(e, [{"name": "Read"}, late], text=f"mail {MAIL}")
+        self.assertEqual(self.call(e, ctx, "mcp__late", {"q": "[[EMAIL_1]]"}), {"q": "[[EMAIL_1]]"})
+        own = self.ph(ctx, "own@late.example")
+        self.assertEqual(self.call(e, ctx, "mcp__late", {"q": own}), {"q": "own@late.example"})
+
     def test_a_secret_never_goes_back(self):
         e = engine()
         _, ctx = ask(e, [TOOL])

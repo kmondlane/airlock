@@ -556,8 +556,9 @@ class Engine:
 
         def value(s: str) -> str:
             out = self.redact(s, ctx)
-            if out != s:
-                offered.update(m.group(0) for m in PLACEHOLDER.finditer(out))
+            if out != s:  # a placeholder that was already there isn't a value the tool knows
+                offered.update({m.group(0) for m in PLACEHOLDER.finditer(out)}
+                               - {m.group(0) for m in PLACEHOLDER.finditer(s)})
             return out
 
         def schema(o):
