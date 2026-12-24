@@ -111,18 +111,24 @@ def _listening(port: int) -> bool:
         return False
 
 
+# Runs airlock from the folder given as the first argument. `python -m airlock` would look for modules in
+# the current folder first, which is whatever project you are in. With -I only that folder and Python's own
+# are searched. bin/airlock and bin/airlock.cmd do the same.
+_ISOLATED = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+             "from airlock.__main__ import main; sys.exit(main())")
+
+
 def _start_proxy(args):
     """Start `airlock serve` for this one session; the caller stops it when the command exits."""
     import subprocess
     cfgmod.HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
     log_path = cfgmod.HOME / "serve.log"
     pkg_parent = str(Path(__file__).resolve().parent.parent)
-    env = dict(os.environ)
-    env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    cmd = [sys.executable, "-m", "airlock"] + (["--config", args.config] if args.config else []) + \
+    cmd = [sys.executable, "-I", "-X", "utf8", "-c", _ISOLATED, pkg_parent] + \
+          (["--config", args.config] if args.config else []) + \
           ["serve", "--port", str(args.port)] + (["--monitor"] if getattr(args, "monitor", False) else [])
     with osutil.open_append(log_path) as log:  # shared with every other session's proxy
-        proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     deadline = time.time() + 30
     while time.time() < deadline:
         if _listening(args.port):

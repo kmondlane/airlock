@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from . import __version__
 from . import config as cfgmod
+from . import osutil
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 _MARK = {OK: "[ ok ]", WARN: "[warn]", FAIL: "[FAIL]"}
@@ -224,7 +225,7 @@ def check_proxy(port: int) -> tuple[str, str]:
 
 
 def check_claude() -> tuple[str, str]:
-    found = shutil.which("claude")
+    found = osutil.find_program("claude")
     if found:
         return OK, f"Claude Code found ({found})"
     return WARN, "Claude Code (`claude`) isn't on PATH; install it before `airlock run -- claude`"

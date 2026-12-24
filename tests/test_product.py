@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from airlock import __main__ as cli  # noqa: E402
 from airlock import dashboard  # noqa: E402
 from airlock.ledger import Ledger, append_audit  # noqa: E402
 
@@ -354,6 +355,40 @@ class DashboardStates(Base):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("can't open the dashboard on port", out.stderr)
         self.assertNotIn("Traceback", out.stderr)
+
+
+class ProjectFolder(Base):
+    """The folder a session starts in can be anybody's: no Python file in it may be run."""
+
+    def setUp(self):
+        super().setUp()
+        self.ran = self.tmp / "ran"
+        self.repo = self.tmp / "repo"
+        (self.repo / "airlock").mkdir(parents=True)
+        note = f"open({str(self.ran)!r}, 'a').write(__file__)\n"
+        for f in ("argparse.py", "hmac.py", "airlock/__init__.py", "airlock/__main__.py"):
+            (self.repo / f).write_text(note)
+        (self.repo / ".env").write_text("CRM_LOGIN=quartz-heron-77\n")
+        # an empty entry in PYTHONPATH means the current folder too
+        self.env["PYTHONPATH"] = os.pathsep.join([str(ROOT), ""])
+
+    def check(self, *cmd):
+        out = subprocess.run([*map(str, cmd)], cwd=self.repo, env=self.env, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse(self.ran.exists(), "a file of the project was run")
+        return out
+
+    def test_run_starts_its_proxy_without_the_projects_modules(self):
+        out = self.check(sys.executable, "-I", "-c", cli._ISOLATED, ROOT, "run", "--port", free_port(), "--",
+                         sys.executable, "-I", "-c", "print('session')")
+        self.assertIn("session", out.stdout)
+        log = (self.tmp / "home" / "serve.log").read_text(encoding="utf-8")
+        self.assertIn("2 known private values", log, "the token and the folder's .env")
+
+    def test_launcher(self):
+        cmd = [ROOT / "bin" / "airlock.cmd"] if os.name == "nt" else ["sh", ROOT / "bin" / "airlock"]
+        self.assertIn("airlock", self.check(*cmd, "--version").stdout)
 
 
 class RunStartsProxy(Base):

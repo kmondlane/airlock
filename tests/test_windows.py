@@ -14,10 +14,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from airlock import __main__ as cli  # noqa: E402
 from airlock import config as cfgmod, detect, engine, osutil, proxy  # noqa: E402
 from airlock.ledger import Ledger  # noqa: E402
 
@@ -93,6 +95,35 @@ class Launch(unittest.TestCase):
         with self.assertRaises(SystemExit):
             osutil.launch(["airlock-no-such-command-xyz"], dict(os.environ), windows=True)
 
+    def test_a_program_in_the_project_folder_is_not_run(self):
+        # Windows looks in the current folder before PATH; checked here with PATHEXT set by hand
+        base = Path(tempfile.mkdtemp())
+        project, tools = base / "project", base / "tools"
+        for d in (project, tools):
+            d.mkdir()
+            for n in ("claude.CMD", "git.EXE"):
+                (d / n).write_text("")
+        (project / "only-here.CMD").write_text("")
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(project)
+        path = os.pathsep.join(["", ".", str(tools)])
+        with mock.patch.dict(os.environ, PATH=path, PATHEXT=".COM;.EXE;.BAT;.CMD"):
+            find = lambda n: osutil.find_program(n, windows=True)  # noqa: E731
+            self.assertEqual(find("claude"), str(tools / "claude.CMD"))
+            self.assertEqual(find("git"), str(tools / "git.EXE"))
+            self.assertEqual(find("git.EXE"), str(tools / "git.EXE"))
+            self.assertIsNone(find("only-here"))
+            with mock.patch.object(osutil, "IS_WINDOWS", True), mock.patch.object(osutil.subprocess, "call") as call:
+                call.return_value = 0
+                osutil.launch(["claude", "-p"], {})
+                self.assertEqual(call.call_args.args[0], [str(tools / "claude.CMD"), "-p"])
+                self.assertIn("NoDefaultCurrentDirectoryInExePath", call.call_args.kwargs["env"])
+                call.reset_mock()
+                with self.assertRaises(SystemExit):  # never handed to Windows as a bare name
+                    osutil.launch(["only-here"], {})
+                call.assert_not_called()
+
     def test_run_command_end_to_end(self):
         # the real `airlock run` path: proxy env is set, the child's exit code comes back
         import threading
@@ -143,7 +174,12 @@ class Launcher(unittest.TestCase):
         self.assertIn(b"\r\n", data)
         self.assertNotIn(b"\n", data.replace(b"\r\n", b""), "every line must end in CRLF")
         text = data.decode("ascii")
-        self.assertIn("-m airlock %*", text)
+        starts = [ln for ln in text.splitlines() if ln.endswith("%*")]
+        self.assertEqual(len(starts), 2)
+        for ln in starts:  # -I: no module comes from the current folder
+            self.assertRegex(ln, r'^  (py -3|python) -I -X utf8 -c "%AIRLOCK_START%" "%AIRLOCK_ROOT%" %\*$')
+        self.assertIn(f'set "AIRLOCK_START={cli._ISOLATED}"', text)
+        self.assertIn('set "NoDefaultCurrentDirectoryInExePath=1"', text)
         self.assertIn("exit /b %ERRORLEVEL%", text)
 
     def test_gitattributes_pins_line_endings(self):
