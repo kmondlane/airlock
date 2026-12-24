@@ -67,7 +67,16 @@ function problem(error: z.ZodError) {
   return error.issues.map((i) => `${i.path.join(".") || "config"}: ${i.message}`).join("; ");
 }
 
-export function readSettings(): { settings: Settings; path: string; exists: boolean; error: string | null } {
+/** The same rule as Engine.spans: only "block" refuses, anything else sends. Not editable here. */
+export type OnModelUnsure = "allow" | "block";
+
+export function readSettings(): {
+  settings: Settings;
+  onModelUnsure: OnModelUnsure;
+  path: string;
+  exists: boolean;
+  error: string | null;
+} {
   let r: Record<string, unknown> = {};
   let error: string | null = null;
   try {
@@ -78,6 +87,7 @@ export function readSettings(): { settings: Settings; path: string; exists: bool
   const parsed = merge(r);
   return {
     settings: parsed.success ? parsed.data : (settingsSchema.parse({ ...DEFAULTS }) as Settings),
+    onModelUnsure: r.on_model_unsure === "block" ? "block" : "allow",
     path: CONFIG_PATH,
     exists: existsSync(CONFIG_PATH),
     error: error ?? (parsed.success ? null : `The dashboard can't read ${CONFIG_PATH} (${problem(parsed.error)}). Fix it there; nothing can be saved until then.`),

@@ -16,7 +16,7 @@ One person: the developer running airlock on their own laptop, beside Claude Cod
 
 ## Product Purpose
 
-airlock is a local proxy between Claude Code and Anthropic. It swaps private details (secrets, emails, names, customer data) for placeholders like `[[EMAIL_1]]` before anything leaves the laptop, puts real values back into answers locally, refuses requests when unsure (fail closed), and keeps `work` and `personal` identities apart by blocking or flagging context that crosses between them.
+airlock is a local proxy between Claude Code and Anthropic. It swaps private details (secrets, emails, names, customer data) for placeholders like `[[EMAIL_1]]` before anything leaves the laptop, puts real values back into answers locally, refuses requests when something breaks (fail closed), and keeps `work` and `personal` identities apart by blocking or flagging context that crosses between them.
 
 The dashboard makes that machinery visible and controllable: is the proxy up, is the local model up, what happened on each request, which crossings were caught, and what the configuration is. Success: the user trusts what airlock is doing without reading terminal logs, and can change it without hand-editing JSON.
 

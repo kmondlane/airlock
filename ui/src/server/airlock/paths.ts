@@ -19,7 +19,10 @@ export const LEDGER_PATH = path.join(HOME, "ledger.db");
 export const UI_STATE_PATH = path.join(HOME, "ui-state.json");
 export const PROXY_STATE_PATH = path.join(HOME, "ui-proxy.json");
 export const PROXY_TOKEN_PATH = path.join(HOME, "token");
+/** The log of proxies started from this dashboard. */
 export const PROXY_LOG_PATH = path.join(HOME, "ui-proxy.log");
+/** The log of proxies that `airlock run` started for a session (see _start_proxy in airlock/__main__.py). */
+export const RUN_LOG_PATH = path.join(HOME, "serve.log");
 
 /** The airlock repo (holds the `airlock` package). The dashboard lives in <repo>/ui. */
 export const REPO_ROOT = path.resolve(process.env.AIRLOCK_ROOT ?? path.join(process.cwd(), ".."));

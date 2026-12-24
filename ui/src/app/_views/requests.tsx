@@ -15,7 +15,6 @@ import {
   Select,
   Skeleton,
   TypeCounts,
-  clock,
   cx,
   stamp,
 } from "~/app/_components/ui";
@@ -113,7 +112,7 @@ export function RequestsView() {
           </Empty>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] border-collapse text-[13px]">
+            <table className="w-full min-w-[620px] border-collapse text-[13px]">
               <thead>
                 <tr className="border-b border-line text-left text-[12px] font-medium text-faint">
                   <th className="w-8 py-2 pl-3" />
@@ -150,8 +149,8 @@ export function RequestsView() {
                             <ChevronRight className={cx("size-3.5 transition-transform duration-200", isOpen && "rotate-90")} />
                           </button>
                         </td>
-                        <td className="whitespace-nowrap py-2.5 pr-4 text-muted tabular" title={stamp(r.ts)}>
-                          {clock(r.ts)}
+                        <td className="whitespace-nowrap py-2.5 pr-4 text-muted tabular">
+                          {stamp(r.ts)}
                         </td>
                         <td className="py-2.5 pr-4">
                           <Identity name={r.identity} />
@@ -181,7 +180,7 @@ export function RequestsView() {
                                   <dd className="text-danger">{r.blocked}</dd>
                                 </>
                               )}
-                              {r.monitor && (
+                              {r.monitor && !r.blocked && (
                                 <>
                                   <dt className="text-faint">Monitor mode</dt>
                                   <dd className="text-warn">

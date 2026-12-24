@@ -16,7 +16,7 @@ require.extensions[".ts"] = (m, file) =>
 
 const modulePath = "../src/app/_components/states.ts";
 /** @type {import("../src/app/_components/states")} */
-const { modelState, proxyLook, proxyNote, requestOutcome } = require(modulePath);
+const { failClosedHint, modelState, proxyLook, proxyNote, requestOutcome } = require(modulePath);
 
 const base = {
   enabled: true,
@@ -102,4 +102,10 @@ test("request outcome labels", () => {
   assert.match(requestOutcome({ ...r, localModel: false, localModelStatus: "unsure" }).checkedBy, /unsure/);
   // entries from before local_model_status existed
   assert.equal(requestOutcome({ ...r, localModelStatus: null }).checkedBy, "Rules and the local model");
+});
+
+test("fail closed: an unsure answer is only said to be refused when the config refuses it", () => {
+  assert.match(failClosedHint("allow"), /isn't sure, the request is still sent/);
+  assert.doesNotMatch(failClosedHint("allow"), /unsure, refuse/);
+  assert.match(failClosedHint("block"), /isn't sure, the request is always refused/);
 });

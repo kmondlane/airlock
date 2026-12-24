@@ -8,6 +8,9 @@ import "./src/env.js";
 const config = {
   // the dev badge sits on top of the sidebar's service status
   devIndicators: false,
+  // `next dev` would otherwise write an untracked AGENTS.md here on every start
+  agentRules: false,
+  experimental: { agentUpgrade: false },
 };
 
 export default config;
