@@ -295,7 +295,7 @@ class Starting(Shared):
         gone = subprocess.Popen([sys.executable, "-c", ""])
         gone.wait(30)
         s = Sessions(gone.pid)
-        self.assertFalse(s.add("me") or s.add("") or s.add(None))
+        self.assertFalse(any(s.add(x) for x in ("me", "", None, "0", "9" * 30)))
         self.assertTrue(s.over())
         self.assertFalse(s.add(str(os.getpid())))
         self.assertTrue(s.over())

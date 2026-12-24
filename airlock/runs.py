@@ -3,14 +3,15 @@ session needs it" from "the proxy is down because nothing is running".
 
 `airlock run` writes ~/.airlock/runs/<pid>.json while its command runs. On macOS and Linux run
 execs the command, so the file keeps that pid (now Claude Code's) and run can't remove it: a file
-whose process is gone is simply skipped, and pruned (also by the proxy, when it stops). A process id the system has since given to
-another program makes a closed session look open; the dashboards then warn as they did before
-these files existed, which is the safe side to be wrong on.
+whose process is gone is simply skipped, and pruned (also by the proxy, when it stops). A process id
+the system has since given to another program makes a closed session look open; the dashboards then
+warn as they did before these files existed, which is the safe side to be wrong on.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -110,7 +111,7 @@ class Sessions:
 
     def add(self, pid: str | None) -> bool:
         """Count this session in. False if the proxy is stopping, or this is no process id."""
-        if not (pid or "").isdecimal():
+        if not re.fullmatch("[1-9][0-9]{0,8}", pid or ""):
             return False
         with self._lock:
             if not self._over:
