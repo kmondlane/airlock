@@ -1,0 +1,57 @@
+# Ordinary English words in lower case, used only to cut a sentence down to the names in it when the
+# local model lists the whole sentence as a person or company (airlock/narrow.py). Endings (-s, -ed,
+# -ing and so on) are handled in code. Left out on purpose: words that are also given names (will, may,
+# mark, grace, hope, chase, grant, bill, rose), common surnames (baker, young, king, stone, price) and
+# anything that says something private by itself about health, pay, law or leaving a job.
+able accept access across active actual after again against ago agree ahead allow almost alone along already
+alternative although always among amount another answer anyone anything appear append apply approve area around
+arrange arrive article aside ask assign attach attend attention available avoid away back backup bad balance base
+basic because become before begin behind believe below beside best better between beyond big bit blank body
+book both bottom box branch break brief bring broken budget build building bullet busy button buy call
+cancel capital care carefully carry case catch category cause cell center centre certain chair change
+channel character chat check choice choose city clean cleanup clear clearly click close cloud code collect colon color colour
+column combine come comma command comment commit common compare complete computer concern condition config configure
+confirm connect connection consider contain continue contract control convert correct cost count country couple course cover
+create current currently custom cut daily dashboard dash day deal decide decision default define definitely delay delete deliver
+delivery department depend deploy describe description design desk detail develop development device diagram different
+difficult direct direction directory discuss discussion display distribute document double download draft drive drop
+due duplicate during each early easy edge edit effect either else empty enable end engineer enough ensure enter
+entire entry equal error especially estimate even evening event ever every everyone everything exact exactly example except
+exist expect experience explain export express extra fact fail fair fall far fast feature feedback feel few
+final finally find finish fit fix flag floor flow folder follower foot force forget format forward found free
+frequent friendly front full fully function further future gather general get give go goal gone good got graph great group
+grow guess guide half handle happen hard head header hear heading heavy held help hence hidden high hint hold
+holiday home hour house however idea identify image immediately import important improve include incoming indent index indicate
+individual inform information initial input insert inside install instead instruction interest internal
+interview introduce invite involve issue item job join just keep kind kiosk know known label land language large
+last late latest layout lead leader learn leave left less let letter level library light like likely limit link
+little live load local lock look lose lot lunch machine made mail main maintain make manage manager management
+manual map margin match matter maybe mean meaning meet meeting member memory mention menu merge message middle might minor minute
+miss missing mode model modify moment month more morning most mostly move much multiple must near necessary
+need network never next nice night none normal normally nothing notice now object obvious occur offer office often
+old once only onto open operation option optional order ordinary organise organize original otherwise outline output outside
+over overview own package page pair panel paper paragraph part particular partner party pass past paste path pattern pending
+people per perhaps period permission person phase photo pick picture piece place plain plan platform play
+please plenty plus point policy position possible post practice prefer prepare present press pretty prevent previous
+primary print prior private probably problem process product production program project proper properly
+propose provide public publish pull purpose push put quality quarter question queue quick quickly quite range rather
+raw reach read reader ready real really reason receive recent recently recommend record reduce refer reference region
+register regular relate related release relevant remain remember remind remove rename repeat replace reply report repository
+request require research reserve reset resolve resource respond response rest restart restore result resume return
+reuse review rewrite right role roll room root round row rule run running same sample save schedule scope screen script
+scroll search second section see seem seen select send sense sent separate sequence series serve service session set setting setup
+several shape share sheet shift shop short should show side sign signature similar simple simply since single site size
+skip slide slightly slow small software solution solve some someone something sometimes soon sort sound source
+space speak special specific spell split staff stage stand standard start state statement status stay step still
+stop storage store story straight strange strategy strict strong structure stuff style subject submit such
+suggest suggestion suit summary supplier supply support suppose sure switch symbol sync system tab table tag take taken talk target
+task teach team technical tell template temporary term test than thank then therefore thing think third though thought through
+throughout ticket time tiny title today together told tomorrow tonight too took tool top topic total touch toward
+track trailing train transfer translate travel tree trigger trouble try turn twice type under understand unit
+unknown unless unlike until unused unusual update upload upper urgent usage usual usually valid validate
+value various vendor verify version very via view visible visit visitor wait walk want warn warning watch way weather web website
+week weekly well went while whole why wide window wish without wonder word work working world worth would
+wrap write writer written wrong year yes yesterday yet zone
+admin administrator agent backend browser cache client debug demo dev docker editor frontend guest hash info
+integration java javascript json kernel linux mariadb mongodb mysql node php postgres python rabbitmq redis repo ruby
+shell sql sqlite staging terminal typescript ubuntu windows

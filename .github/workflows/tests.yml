@@ -38,6 +38,7 @@ jobs:
           python tests/test_sessions.py
           python tests/test_crossings.py
           python tests/test_coverage.py
+          python tests/test_narrow.py
           python tests/test_tools.py
           python tests/test_anthropic_shapes.py
           python tests/test_unreachable.py

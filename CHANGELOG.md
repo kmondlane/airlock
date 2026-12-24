@@ -30,6 +30,7 @@ Safer
 - The dashboard runs on Next.js 16, zod 4 and env-nextjs 0.13. `npm audit` listed 4 high and 1 moderate advisories in its production dependencies on the old versions and finds none now (#13).
 
 Fixes
+- When the local model lists a whole instruction or `DB_USER=kiosk_reader` as private, only the private part is masked, so Claude no longer writes the instruction or the setting's name into your file. A name, email and phone listed together get a placeholder each.
 - The dashboard's Stop only stops a proxy it started, never another program that reused its process id.
 - The dashboard won't save over a config file it can't read.
 - macOS: the proxy no longer waits up to half a minute on a reverse-DNS lookup before it listens.

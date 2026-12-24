@@ -148,6 +148,7 @@ stops airlock with the reason, and `airlock doctor` reports it.
    starts in, and the one each session works in); your denylist terms and account emails.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
+   When it lists the words around a value too (`DB_USER=kiosk_reader`, a whole instruction), only the value is masked.
    Down, slow or malformed → the request is refused (`--fail-open` to override).
    Small models often answer "unsure" about plain text; that is recorded and the request goes on with
    what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
@@ -234,6 +235,7 @@ never sent, not even masked.
 - `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
+- `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.
 - `python3 tests/test_coverage.py`: project instructions, nested `.env` files, token counts, the audit log.
 - `python3 tests/test_tools.py`: tool definitions are masked and the tools still work.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
@@ -280,6 +282,7 @@ Run `airlock doctor` and try both before you demo.
 airlock/__main__.py the `airlock` command and its subcommands
 airlock/config.py   config file, identities, proxy token
 airlock/detect.py   rules, .env loader, local-model detector
+airlock/narrow.py   cuts what the local model lists down to the private part
 airlock/engine.py   masking, putting values back (incl. streamed), identity and crossing checks
 airlock/ledger.py   hashed provenance ledger (sqlite), including your exceptions
 airlock/common/     public license texts that never count as a crossing
