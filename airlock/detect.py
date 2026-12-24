@@ -403,12 +403,15 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
     out: list[Span] = []
     if not literals:
         return out
-    lower = text.lower()
+    # the same length as the text, so positions fit both: \u0130 is the one letter that lower() makes longer
+    fold = lambda s: s.replace("\u0130", "i").lower()  # noqa: E731
+    lower = fold(text)
     for value, (typ, source, owner) in literals.items():
         if len(value) < 3:
             continue
-        needle = value.lower() if source.startswith("deny") else value
-        hay = lower if source.startswith("deny") else text
+        any_case = source.startswith(("deny", "account"))
+        needle = fold(value) if any_case else value
+        hay = lower if any_case else text
         i = hay.find(needle)
         while i != -1:
             j = i + len(needle)
@@ -419,7 +422,7 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
             ):
                 i = hay.find(needle, i + 1)
                 continue
-            out.append(Span(i, j, typ, text[i:j] if source.startswith("deny") else value, source, owner))
+            out.append(Span(i, j, typ, text[i:j] if any_case else value, source, owner))
             i = hay.find(needle, j)
     return out
 
@@ -757,13 +760,13 @@ class LocalModel:
 
 
 def resolve(spans: list[Span]) -> list[Span]:
-    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones.
+    """Drop overlaps. Prefer secrets, then longer spans, then those with an owner, then earlier ones.
 
     What is kept never overlaps, so kept spans sorted by (start, end) are sorted by end too,
     and the one kept span that could overlap a new one is found by bisecting the ends. A big
     request has thousands of spans: checking each against all kept ones took seconds.
     """
-    rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.start)  # noqa: E731
+    rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.owner is None, s.start)  # noqa: E731
     chosen: list[Span] = []
     starts: list[tuple[int, int]] = []  # (start, end) of what is kept, sorted
     ends: list[int] = []                # their ends, in the same order
