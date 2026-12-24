@@ -81,7 +81,9 @@ first, then the longer span, then one that says whose value it is, then the earl
 session's vault.
 
 Claude Code's own text (the system prompt and `<system-reminder>` blocks) gets the rules but
-not the local model, unless `skip_harness_text_in_model` is false. Assistant turns get the
+not the local model, unless `skip_harness_text_in_model` is false. A tool result is checked whole,
+since a file or page can hold the same tags; only for passages are reminders at its very end left
+out, where Claude Code adds its own. Assistant turns get the
 rules only. The model's answers are cached per chunk, so a long conversation only pays for
 what is new.
 

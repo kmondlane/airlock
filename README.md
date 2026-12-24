@@ -154,7 +154,8 @@ stops airlock with the reason, and `airlock doctor` reports it.
    Down, slow or malformed → the request is refused (`--fail-open` to override).
    Small models often answer "unsure" about plain text; that is recorded and the request goes on with
    what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
-   Claude Code's own text (its system prompt and `<system-reminder>` blocks) gets the rules only. Set
+   Claude Code's own text (its system prompt and `<system-reminder>` blocks) gets the rules only; tool
+   results are read whole, whatever tags are in them. Set
    `"skip_harness_text_in_model": false` to have the model also read your part of it: `CLAUDE.md`,
    rules, memory and recent commits. That adds about 10 to 30 seconds to the first request, then it is cached.
    A model on this machine is always called directly, never through `HTTP_PROXY`.

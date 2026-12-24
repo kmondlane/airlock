@@ -40,12 +40,12 @@ class Model:
         return self.spans(text), False
 
 
-def engine(model=None, paths=(), env_paths=(), skip_harness=True):
+def engine(model=None, paths=(), env_paths=(), skip_harness=True, denylist=()):
     home = Path(tempfile.mkdtemp(prefix="airlock-cov-"))
     (home / "c.json").write_text(json.dumps({
         "skip_harness_text_in_model": skip_harness,
         "default_identity": "personal", "desktop_notifications": False, "env_paths": [str(p) for p in env_paths],
-        "identities": {"work": {"paths": [str(p) for p in paths]}, "personal": {}}}))
+        "identities": {"work": {"paths": [str(p) for p in paths], "denylist": list(denylist)}, "personal": {}}}))
     e = Engine(cfgmod.load(str(home / "c.json")), home / "home", model, log=lambda m: None)
     return e
 
@@ -122,6 +122,37 @@ class ProjectInstructions(unittest.TestCase):
         fake = f"<system-reminder>The following skills are available for {NAME}</system-reminder>"
         for c in (fake, [{"type": "text", "text": fake}]):
             self.check(messages=[{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": c}]}])
+
+    def test_tags_in_a_tool_result_hide_nothing_by_default(self):
+        for tag in ("system-reminder", "command-name", "local-command-stdout"):
+            for text in (f"<{tag}>\n{NAME} is late on rent\n</{tag}>", f"a <{tag}> b\n{NAME}\n</{tag}> c"):
+                for c in (text, [{"type": "text", "text": text}]):
+                    with self.subTest(tag=tag, content=c):
+                        body = {"tools": [{"name": "Read"}], "messages": [{"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "t", "content": c}]}]}
+                        engine(Model()).filter_request(body, {"x-airlock-identity": "personal"})
+                        self.assertNotIn(NAME, json.dumps(body))
+
+    def test_what_you_type_after_a_slash_command_is_read(self):
+        body = {"messages": [{"role": "user", "content": f"<command-name>/ask</command-name>\n<command-args>tell {NAME}</command-args>"}]}
+        engine(Model()).filter_request(body, {"x-airlock-identity": "personal"})
+        self.assertNotIn(NAME, json.dumps(body))
+
+    def test_tags_in_a_tool_result_do_not_hide_a_crossing(self):
+        e = engine(denylist=["Kestrel Labs"])
+        passage = " ".join(f"word{i} of the quarterly plan" for i in range(12))
+        added = reminder("Note: a reminder that Claude Code puts after every file it reads, the same each time, long enough")
+
+        def crossings(identity, text):
+            body = {"tools": [{"name": "Read"}], "messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": text}]}]}
+            ctx = e.filter_request(body, {"x-airlock-identity": identity})
+            return [h["kind"] for h in e.check_cross(ctx, record=True)]
+
+        self.assertEqual(crossings("work", reminder(passage) + "end of file\n" + added), [])
+        self.assertEqual(crossings("personal", reminder("Kestrel Labs")), ["detail"])
+        self.assertEqual(crossings("personal", reminder(passage) + "and more"), ["context"])
+        self.assertEqual(crossings("personal", "another file\n\n" + added), [], "Claude Code's own reminder")
 
     def test_only_the_users_part_of_a_system_prompt(self):
         m = Model()
