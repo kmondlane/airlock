@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .narrow import narrow
+
 # Types whose real value must never be put back into a tool call the remote
 # model asked for (a prompt-injected model could otherwise exfiltrate them).
 SECRET_TYPES = {"SECRET", "KEY", "PASSWORD", "TOKEN", "CARD", "SSN"}
@@ -641,6 +643,24 @@ def _find_loosely(said: str, text: str) -> list[str]:
     return out
 
 
+# what a model lists together with a name gets its own placeholder: "Dana Whitfield, dana@acme.io"
+_CONTACT = tuple(pat for name, _, pat, _ in _RULES if name in ("email", "phone"))
+
+
+def _standing_alone(value: str, text: str) -> list[int]:
+    """Where value occurs as a word of its own, or as one part of a joined name (DanaWhitfield)."""
+    out, i = [], text.find(value)
+    while i != -1:
+        j = i + len(value)
+        before, after = text[i - 1:i], text[j:j + 1]
+        inside = (before.isalnum() and value[0].isalnum() and not (before.islower() and value[0].isupper())) or (
+            after.isalnum() and value[-1].isalnum() and not (value[-1].islower() and after.isupper()))
+        if not inside:
+            out.append(i)
+        i = text.find(value, j)
+    return out
+
+
 class LocalModel:
     """Calls an OpenAI-compatible chat endpoint on localhost (Ollama, llama.cpp, LM Studio)."""
 
@@ -725,10 +745,14 @@ class LocalModel:
             for t, typ in items:
                 found[t] = typ
         for t, typ in found.items():
+            parts = narrow(t, typ, _CONTACT)
             i = text.find(t)
             while i != -1:
-                out.append(Span(i, i + len(t), typ, t, "llm"))
+                out += [Span(i + a, i + b, typ, t[a:b], "llm") for a, b in parts]
                 i = text.find(t, i + len(t))
+            if parts != [(0, len(t))]:  # cut down: mask the private part where it stands alone, too
+                for v in {t[a:b] for a, b in parts}:
+                    out += [Span(i, i + len(v), typ, v, "llm") for i in _standing_alone(v, text)]
         return out, unsure
 
 
