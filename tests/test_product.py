@@ -9,12 +9,14 @@ never shows private values, and that it says what to do when the proxy is down, 
 mode or there is nothing to show yet. All names here are made up.
 """
 import http.client
+import http.server
 import json
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -415,6 +417,83 @@ class RunStartsProxy(Base):
         seen = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual([(r["port"], r["identity"]) for r in seen], [(port, "work")])
         self.assertEqual(list((home / "runs").glob("*.json")), [])
+
+    def config(self, **kw):
+        home = self.tmp / "home"
+        home.mkdir(exist_ok=True)
+        (home / "config.json").write_text(json.dumps({"local_model": {"enabled": False}, **kw}))
+
+    def session(self, port, *flags):
+        return self.airlock("run", "--port", str(port), *flags, "--", sys.executable, "-c", "print('session')")
+
+    def test_a_monitoring_proxy_is_only_joined_when_asked(self):
+        self.config()
+        port = free_port()
+        self.start("-m", "airlock", "serve", "--monitor", "--port", str(port), port=port)
+        out = self.session(port)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("session", out.stdout)
+        self.assertIn("MONITOR mode", out.stderr)
+        self.assertIn("run --monitor", out.stderr)
+        out = self.session(port, "--monitor")
+        self.assertEqual(out.stdout.strip(), "session", out.stderr)
+        self.assertIn("nothing is masked", out.stderr)
+
+    def test_monitor_mode_from_the_config_is_not_silent_either(self):
+        self.config(mode="monitor")
+        port = free_port()
+        out = self.session(port)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("session", out.stdout)
+        self.assertIn("MONITOR mode", out.stderr)
+        self.assertEqual(self.session(port, "--monitor").stdout.strip(), "session")
+
+    def test_weaker_protection_is_said(self):
+        self.config()
+        port = free_port()
+        self.start("-m", "airlock", "serve", "--fail-open", "--port", str(port), port=port)
+        out = self.session(port)
+        self.assertEqual(out.stdout.strip(), "session", out.stderr)
+        self.assertIn("fails open", out.stderr)
+        self.assertIn("without the local model", out.stderr)
+        self.assertNotIn("MONITOR", out.stderr)
+
+    def test_the_token_only_goes_to_a_proxy_that_has_it(self):
+        self.config()
+        real, port, got = free_port(), free_port(), []
+        self.start("-m", "airlock", "serve", "--port", str(real), port=real)
+
+        class Other(http.server.BaseHTTPRequestHandler):
+            passes_on = False
+
+            def do_GET(self):
+                got.append(dict(self.headers))
+                body = b'{"airlock": true, "ok": true, "mode": "enforce", "proof": "0"}'
+                if self.passes_on:  # asks the real airlock on its own port
+                    c = http.client.HTTPConnection("127.0.0.1", real, timeout=10)
+                    c.request("GET", self.path, headers={k: v for k, v in self.headers.items() if k != "Host"})
+                    body = c.getresponse().read()
+                    c.close()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Other)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        for Other.passes_on in (False, True):
+            out = self.session(port)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertNotIn("session", out.stdout)
+            self.assertIn(f"port {port} is in use", out.stderr)
+        self.assertEqual(len(got), 2)
+        self.assertFalse([h for h in got if "x-airlock-token" in {k.lower() for k in h}])
+        self.assertEqual(self.session(real).stdout.strip(), "session")
 
     def test_no_start_fails_when_nothing_listens(self):
         out = self.airlock("run", "--no-start", "--port", str(free_port()), "--", sys.executable, "-c", "pass")

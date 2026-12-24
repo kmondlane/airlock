@@ -163,11 +163,13 @@ def cmd_run(args):
         elif line.strip() and not name.strip().lower().startswith("x-airlock-"):
             keep.append(line)
     token = cfgmod.proxy_token(cfgmod.HOME)
-    problem = preflight(args.port, token, identity)
+    problem, notes = preflight(args.port, token, identity, args.monitor)
     if problem:
         if started:
             started.terminate()
         sys.exit(problem)
+    for note in notes:
+        print(note, file=sys.stderr, flush=True)
     keep.append(f"x-airlock-token: {token}")
     if identity is not None:
         keep.append(f"x-airlock-identity: {identity}")

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -124,14 +124,16 @@ function health(port: number): Promise<Record<string, unknown> | null | "silent"
 
 /** The process id of the proxy we started, as told by that proxy itself, or null if it isn't there. */
 async function runningPid(m: Managed): Promise<number | null> {
-  // like `airlock run`: don't show the token to a program that isn't airlock
-  if ((await getJson(m.port, "/_airlock/hello"))?.airlock !== true) return null;
   let token: string;
   try {
     token = readFileSync(PROXY_TOKEN_PATH, "utf8").trim();
   } catch {
     return null;
   }
+  // like `airlock run`: don't show the token to a program that can't prove it has it (hello_proof in airlock/proxy.py)
+  const nonce = randomUUID();
+  const proof = createHmac("sha256", token).update(`airlock hello ${m.port} ${nonce}`).digest("hex");
+  if ((await getJson(m.port, "/_airlock/hello", { "x-airlock-nonce": nonce }))?.proof !== proof) return null;
   const r = await getJson(m.port, "/_airlock/check", { "x-airlock-token": token });
   return r?.instance === m.instance && Number.isInteger(r.pid) && (r.pid as number) > 0 ? (r.pid as number) : null;
 }

@@ -24,6 +24,9 @@ Safer
 - The local model now also reads CLAUDE.md, rules, memory, commits and messages sent mid-turn; a made-up `<system-reminder>` in a file no longer hides text from it.
 - `.env` files in subfolders and in the session's folder are loaded; token counts get the same cross-identity check as messages; every refused request is in the audit log.
 - Names in CSV and markdown tables, git authors and user names are masked; code such as `token = response.data.accessToken` no longer is.
+- `airlock run` never runs a Python file or program from the folder you start it in: the proxy it starts and both launchers leave that folder out of Python's module search, and on Windows `claude` and `git` are looked up on PATH only. There, cmd.exe inside the session also no longer runs a program from the current folder by its bare name.
+- `airlock run` stops when the proxy is in monitor mode and you didn't add `--monitor`, also when config.json says `"mode": "monitor"`. It says so when the proxy fails open or runs without the local model.
+- `airlock run` and the `ui/` dashboard check that whatever answers on the port knows your token before they send it.
 - License texts, your global git author and Claude's commit trailer don't count as crossings, and an installed copy now ships those license texts (#8).
 - A request body the proxy can't size (chunked, or a bad Content-Length) is refused with 411 instead of being answered unchecked (#9).
 - A secret that crosses identities shows only its type and id, never its first and last characters (#10).

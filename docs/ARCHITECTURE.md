@@ -45,6 +45,8 @@ can't fill it). The one exception is Claude Code's own startup check, `HEAD /api
 token or body: it gets the same 403, but it isn't logged as a blocked request. Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
 private. `/_airlock/check`, which gives the proxy's process id so the dashboard can stop the
 proxy it started, needs the token like everything else.
+`airlock run` sends a random value with `/_airlock/hello` and gets back a keyed hash of it and the
+port, made with the token (`hello_proof`). Without the right one it doesn't send the token.
 
 ### 2. What may go through (`proxy.py`, `do_POST`)
 

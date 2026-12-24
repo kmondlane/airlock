@@ -107,7 +107,9 @@ working in, else `default_identity`. A name that isn't configured is refused, ne
 and only records what airlock *would* have masked or blocked. Use it for a few days on real
 work, check `airlock report` or the dashboard, fix false positives, then drop `--monitor`
 (or set `"mode": "monitor"` / `"enforce"` in config.json). `airlock doctor` warns while
-monitor mode is on, because nothing is protected in it.
+monitor mode is on, because nothing is protected in it, and `airlock run` without `--monitor`
+won't start a session on a proxy in monitor mode, whoever set it. A proxy that is already running
+keeps the mode it started with: stop it after you change the config.
 
 ### False positives: the allow list
 

@@ -13,6 +13,7 @@ import hmac
 import http.client
 import json
 import os
+import secrets
 import socket
 import ssl
 import sys
@@ -235,6 +236,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
         def do_GET(self):
             if not self._admit():
                 return
+            nonce = self.headers.get("x-airlock-nonce", "")
             if self.path.split("?", 1)[0] == "/airlock/health":
                 from . import __version__
                 lm = engine.lm
@@ -244,6 +246,8 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                                    "fail_closed": bool(engine.cfg.fail_closed)}).encode()
             elif self.path.startswith("/_airlock/"):  # asked by `airlock run` and the dashboard, never sent on
                 out: dict = {"airlock": True}
+                if self.path == "/_airlock/hello" and 0 < len(nonce) <= 200:
+                    out["proof"] = hello_proof(token, nonce, self.server.server_address[1])
                 if self.path == "/_airlock/check":
                     # lets the dashboard stop the proxy it started and nothing else
                     out |= {"pid": os.getpid(), "instance": os.environ.get("AIRLOCK_INSTANCE")}
@@ -454,8 +458,17 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
     return Handler
 
 
-def preflight(port: int, token: str, identity: str | None) -> str | None:
-    """Ask the proxy whether a session with this identity would be accepted. Returns the problem, if any."""
+def hello_proof(token: str, nonce: str, port: int) -> str:
+    """Shows that whoever answers on `port` has the token, without sending it. The port is part of it,
+    so an answer passed on from an airlock on another port doesn't fit. ui/ control.ts has the same."""
+    return hmac.new(token.encode(), f"airlock hello {port} {nonce}".encode("utf-8", "replace"), "sha256").hexdigest()
+
+
+def preflight(port: int, token: str, identity: str | None, monitor: bool = False) -> tuple[str | None, list[str]]:
+    """Ask the proxy whether a session with this identity would be accepted, and how well it protects.
+
+    Returns the problem, if any, and what the user should know before going on. `monitor`: the user
+    asked for monitor mode."""
     def get(path: str, headers: dict) -> dict:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
@@ -465,20 +478,40 @@ def preflight(port: int, token: str, identity: str | None) -> str | None:
         finally:
             conn.close()
 
+    notes: list[str] = []
     try:
-        # first without the token: whatever listens on this port may not be airlock
-        if get("/_airlock/hello", {}).get("airlock") is not True:
+        # first without the token: whatever listens on this port may not be the user's airlock
+        nonce = secrets.token_hex(16)
+        proof = get("/_airlock/hello", {"x-airlock-nonce": nonce}).get("proof")
+        if not isinstance(proof, str) or not hmac.compare_digest(
+                proof.encode("utf-8", "replace"), hello_proof(token, nonce, port).encode()):
             raise ValueError
         headers = {"x-airlock-token": token}
         if identity is not None:
             headers["x-airlock-identity"] = identity
         out = get("/_airlock/check", headers)
+        health = get("/airlock/health", {})
     except ConnectionRefusedError:
-        return f"airlock: nothing listening on port {port}. Start it first: airlock serve"
+        return f"airlock: nothing listening on port {port}. Start it first: airlock serve", notes
     except (OSError, ValueError, http.client.HTTPException):
-        return (f"airlock: port {port} is in use, but not by this version of airlock. If it is an older "
-                "airlock, restart it: airlock serve")
-    return out.get("error", {}).get("message", "airlock: the proxy refused") if out.get("airlock") is not True else None
+        return (f"airlock: port {port} is in use, but not by this version of airlock with this AIRLOCK_HOME. If it "
+                "is an older airlock, restart it: airlock serve. Otherwise pick another port with --port"), notes
+    if out.get("airlock") is not True:
+        return out.get("error", {}).get("message", "airlock: the proxy refused"), notes
+    if health.get("mode") != "enforce":
+        what = f"the proxy on port {port} is in MONITOR mode: requests go out unchanged and nothing is masked"
+        if not monitor:
+            return (f"airlock: {what}. Nothing was started. To be protected, set \"mode\": \"enforce\" in config.json if "
+                    "it says monitor there, stop that proxy if it is still running, and try again. To go on "
+                    "without protection: airlock run --monitor"), notes
+        notes.append(f"airlock: WARNING {what}")
+    if not health.get("fail_closed"):
+        notes.append("airlock: WARNING this proxy fails open: when the local model fails, requests go out with "
+                     "only the rules applied")
+    if not health.get("local_model"):
+        notes.append("airlock: WARNING this proxy runs without the local model: only the rules apply, so names "
+                     "in free text can get through")
+    return None, notes
 
 
 def serve(engine: Engine, host: str, port: int, upstream: str, token: str, dump_dir: str | None = None):
