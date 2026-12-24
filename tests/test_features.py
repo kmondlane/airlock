@@ -144,8 +144,10 @@ class Monitor(Base):
                            "x-airlock-token": (home / "token").read_text()})
         r = c.getresponse()
         r.read()
-        c.close()
         self.assertEqual(r.status, 200)
+        c.request("HEAD", "/api/hello")  # Claude Code's startup check: not a request to report
+        self.assertEqual(c.getresponse().read(), b"")
+        c.close()
         sent = log.read_text().strip().splitlines()[-1]
         self.assertIn("dana.okafor@fastmail.example", sent)
         self.assertIn("Northwind Health", sent)
@@ -155,6 +157,15 @@ class Monitor(Base):
         self.assertIn("work", entry["would_block"])
         self.assertGreaterEqual(entry["redacted"].get("EMAIL", 0), 1)
         report = self.airlock("report").stdout
+        self.assertIn("1 (1 sent, 0 blocked)", report)
+        self.assertIn("monitor mode: 1 sent unchanged, 1 would have been blocked", report)
+        # a request that monitor mode refuses is blocked, not also "sent unchanged"
+        c = http.client.HTTPConnection("127.0.0.1", pp, timeout=20)
+        c.request("POST", "/v1/messages", body=req)  # no token
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+        report = self.airlock("report").stdout
+        self.assertIn("2 (1 sent, 1 blocked)", report)
         self.assertIn("monitor mode: 1 sent unchanged, 1 would have been blocked", report)
         doctor = self.airlock("doctor", "--port", str(pp)).stdout
         self.assertIn("MONITOR mode", doctor)

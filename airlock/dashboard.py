@@ -71,7 +71,8 @@ def summarize(home: Path, days: float = 7) -> dict:
                     "monitor": sum(1 for e in failed if not e.get("blocked") and e.get("mode") == "monitor")}
     model_failed["rules_only"] = len(failed) - model_failed["refused"] - model_failed["monitor"]
     by_identity: Counter = Counter(e.get("identity") or "?" for e in entries)
-    monitored = [e for e in entries if e.get("mode") == "monitor"]
+    # a monitoring proxy still refuses what it can't pass on (no token, unknown path): not "sent unchanged"
+    monitored = [e for e in entries if e.get("mode") == "monitor" and not e.get("blocked")]
     would = [e for e in monitored if e.get("would_block")]
     ledger = Ledger(home)
     try:

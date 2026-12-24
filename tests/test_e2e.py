@@ -124,11 +124,14 @@ def main():
     check(not leaked, f"tap capture holds none of the {len(SECRETS)} private values (leaked: {leaked})")
     check("[[" in cap, "tap capture shows placeholders instead")
     text, (safe, with_secret) = stream_text(sse)
+    text, _, why = text.partition("**airlock stopped this Write.**")
     check("[[" not in text and ("@" in text or "Whitfield" in text or "Northwind" in text),
           f"answer text comes back with real values: {text!r}")
     check("[[" not in safe["content"], f"Write tool gets the real non-secret value: {safe['content']!r}")
     check(list(with_secret) == ["airlock_refused"] and not any(s in json.dumps(with_secret) for s in SECRETS),
           "a Write that holds a secret is refused, and the refusal doesn't reveal it")
+    check("was not changed" in why and not any(s in why for s in SECRETS),
+          "the answer says why the Write was refused, without the secret")
 
     # 2. personal session pastes a work passage -> blocked, nothing sent
     before = CAPTURE.stat().st_size

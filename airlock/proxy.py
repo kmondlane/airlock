@@ -46,6 +46,8 @@ FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
 HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding",
        "upgrade", "accept-encoding", "te", "trailer", "x-airlock-identity", "x-airlock-token"}
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+NO_TOKEN = ("this session has no valid airlock token. Start it with: airlock run -- claude "
+            "(with the same AIRLOCK_HOME as the proxy)")
 
 
 # Seconds. Connecting (TCP, the HTTPS proxy's tunnel and TLS) is quick or it isn't going to work,
@@ -177,14 +179,20 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 return None
             given = self.headers.get("x-airlock-token", "").encode("latin-1", "replace")
             if not hmac.compare_digest(given, token.encode()):
-                return ("this session has no valid airlock token. Start it with: airlock run -- claude "
-                        "(with the same AIRLOCK_HOME as the proxy)")
+                return NO_TOKEN
             for identity in self.headers.get_all("x-airlock-identity", []):
                 try:
                     engine.cfg.check_identity(identity)
                 except UnknownIdentity as e:
                     return str(e)
             return None
+
+        def _startup_check(self) -> bool:
+            """Claude Code warms up its connection with HEAD /api/hello, before it adds any of its own
+            headers, so it has no token. It is refused like any other request without one; it just isn't
+            a blocked request. Only that exact request counts: a wrong token or a body doesn't."""
+            return (self.command == "HEAD" and self.path == "/api/hello"
+                    and self.headers.get("x-airlock-token") is None and self._body_length() == 0)
 
         def _admit(self) -> bool:
             try:
@@ -193,8 +201,11 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 why = "bad Host header"
             if why is None:
                 return True
-            engine.log(f"airlock: refused {self.command}: {why}")
-            audit_stranger(self.headers, self.path.split("?", 1)[0], why)
+            if why == NO_TOKEN and self._startup_check():
+                engine.log("airlock: Claude Code's startup check (HEAD /api/hello) carries no token; not sent on")
+            else:
+                engine.log(f"airlock: refused {self.command}: {why}")
+                audit_stranger(self.headers, self.path.split("?", 1)[0], why)
             left = self._body_length() or 0
             while left > 0:  # take the body, or the caller sees a broken connection instead of the reason
                 got = len(self.rfile.read(min(left, 65536)))

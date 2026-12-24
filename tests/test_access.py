@@ -18,6 +18,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from airlock import config  # noqa: E402
+from airlock.dashboard import read_audit  # noqa: E402
+from airlock.engine import Engine  # noqa: E402
+from airlock.proxy import _Server, make_handler  # noqa: E402
+
 KEY = "sk-ant-" + "Q7x" * 10
 
 
@@ -35,6 +41,12 @@ class Api(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         Api.seen.append((dict(self.headers), self.path))
         self.answer()
+
+    def do_HEAD(self):
+        Api.seen.append((dict(self.headers), self.path))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def answer(self):
         out = json.dumps({"content": [{"type": "text", "text": "the key is [[KEY_1]]"}]}).encode()
@@ -145,6 +157,54 @@ class OnlyOurSessions(unittest.TestCase):
     def test_the_token_is_masked_if_a_tool_prints_it(self):
         call(text=f"env says {token()} here")
         self.assertNotIn(token(), json.dumps(Api.seen))
+
+
+class StartupCheck(unittest.TestCase):
+    """Claude Code starts with HEAD /api/hello, without a token: refused, but not a blocked request."""
+
+    def ask(self, method="HEAD", path="/api/hello", body=None, monitor=False, **headers):
+        """One request to a new proxy: its status, and what its audit log says about it."""
+        tmp = Path(tempfile.mkdtemp(prefix="airlock-hello-"))
+        (tmp / "config.json").write_text(json.dumps({"local_model": {"enabled": False},
+                                                     "mode": "monitor" if monitor else "enforce"}))
+        engine = Engine(config.load(str(tmp / "config.json")), tmp / "home", None, log=lambda m: None)
+        srv = _Server(("127.0.0.1", 0), make_handler(engine, f"http://127.0.0.1:{API.server_port}", None, "t" * 32))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        Api.seen.clear()
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=20)
+        try:
+            c.request(method, path, body, {k.replace("_", "-"): v for k, v in headers.items()})
+            r = c.getresponse()
+            r.read()
+            return r.status, [e["blocked"] for e in read_audit(tmp / "home")]
+        finally:
+            c.close()
+            srv.shutdown()
+            srv.server_close()
+            engine.ledger.close()
+
+    def test_it_is_refused_and_not_logged_as_blocked(self):
+        for monitor in (False, True):
+            self.assertEqual(self.ask(monitor=monitor), (403, []))
+            self.assertEqual(Api.seen, [], "a request without a token was sent on")
+
+    def test_nothing_else_without_the_token_gets_through_or_goes_unlogged(self):
+        for kw in ({"method": "GET"}, {"method": "POST", "body": "{}"}, {"body": "my key"},
+                   {"path": "/api/hello?x=1"}, {"path": "/api/hello/"}, {"path": "/api/hello/../../v1/models"},
+                   {"path": "/v1/models"}, {"path": "/v1/messages"},
+                   {"x_airlock_token": "wrong"}, {"x_airlock_token": ""},
+                   {"Transfer_Encoding": "chunked"},
+                   {"Origin": "https://evil.example"}, {"Sec_Fetch_Site": "cross-site"}, {"Host": "evil.example"}):
+            for monitor in (False, True):
+                with self.subTest(monitor=monitor, **kw):
+                    status, blocked = self.ask(monitor=monitor, **kw)
+                    self.assertEqual(status, 403)
+                    self.assertEqual(len(blocked), 1, "a refusal that should be in the audit log isn't")
+                    self.assertEqual(Api.seen, [], "a request without a token was sent on")
+
+    def test_with_the_token_it_still_reaches_the_api(self):
+        self.assertEqual(self.ask(x_airlock_token="t" * 32), (200, []))
+        self.assertEqual([path for _, path in Api.seen], ["/api/hello"])
 
 
 class BodiesWithoutALength(unittest.TestCase):

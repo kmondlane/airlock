@@ -56,6 +56,8 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   and a cut-off non-streamed answer is a 502.
 - When the local model fails, the refusal says whether it isn't running, the model isn't pulled,
   it was too slow or its reply was unreadable, and what to do.
+- When airlock stops a file write that would put a secret's placeholder into your file, the answer
+  names the file and says why, next to Claude Code's own "missing `file_path`" error.
 - The commands answer a missing file, a busy port, a command that isn't on PATH or a missing
   `ANTHROPIC_API_KEY` with one sentence and a next step instead of a traceback.
 
@@ -77,6 +79,7 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
 - License texts, your git author name and Claude's commit trailer don't count as crossings,
   and installed copies now ship the license texts this depends on.
 - Code like `token = response.data.accessToken` is no longer masked.
+- Claude Code's startup check no longer shows up as a blocked request.
 
 **Faster on long sessions**
 - Choosing between overlapping finds no longer compares each with every other, which took most

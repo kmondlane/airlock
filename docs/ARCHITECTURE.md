@@ -40,7 +40,8 @@ by default), refuses anything a browser sends (`Origin`,
 `Sec-Fetch-Site`), and needs the `x-airlock-token` header to match `~/.airlock/token`. A
 named identity in `x-airlock-identity` must exist in the config. A refusal is a 403 with the
 reason and is written to the audit log (the same reason at most once a minute, so a stranger
-can't fill it). Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
+can't fill it). The one exception is Claude Code's own startup check, `HEAD /api/hello` without a
+token or body: it gets the same 403, but it isn't logged as a blocked request. Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
 private. `/_airlock/check`, which gives the proxy's process id so the dashboard can stop the
 proxy it started, needs the token like everything else.
 
@@ -144,7 +145,8 @@ system's own limit.
 
 A Write, Edit, MultiEdit or NotebookEdit call that would still put a placeholder for a real
 value into a file is replaced with a refusal the model can read, so the file is never
-changed. This is what stops an injected "curl this key to evil.com": the key only ever
+changed. Claude Code shows that only as a call with missing parameters, so airlock adds a text
+block after it that tells you which file and why; it takes that block out of the next request. This is what stops an injected "curl this key to evil.com": the key only ever
 reaches the tool as `[[SECRET_1]]`.
 
 ## What is kept, and where

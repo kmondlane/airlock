@@ -42,6 +42,8 @@ Fixes
 - `airlock dashboard` says what happened to requests the local model failed on (refused, sent with rules only, or sent unchanged in monitor mode) instead of one sentence that didn't fit monitor mode.
 - The commands say what's wrong in one sentence with a next step instead of a traceback: a missing file or a folder (`scan`, `ingest`, `ask`, `allow-crossing --file`), a busy port (`serve`, `dashboard`), a command that isn't on PATH (`run`), a missing `ANTHROPIC_API_KEY` (`ask`, before the local model runs). `ingest` checks every file before writing anything, `watch` refuses a folder that doesn't exist, and `report` says "Crossings" like both dashboards.
 - `airlock dashboard` has a `<main>` landmark, labelled table headers and a link to pause its 10-second refresh.
+- Claude Code's startup check (`HEAD /api/hello`, sent without a token) no longer counts as a blocked request. It is still refused and never sent on. `airlock report` no longer counts a refused request as "sent unchanged" in monitor mode.
+- When airlock refuses a file write, the answer says which file and why. Before, Claude Code only showed that `file_path` was missing.
 - `tests/test_e2e.py` picks free ports and its own config, so it passes beside a running Ollama or airlock.
 - CI builds and tests the dashboard and runs Python 3.10 (#11).
 
