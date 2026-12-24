@@ -168,6 +168,44 @@ class ProjectInstructions(unittest.TestCase):
             engine(Model(fail=True), skip_harness=False).filter_request({"messages": [{"role": "user", "content": reminder(CLAUDE_MD)}]}, {})
 
 
+class EnvValues(unittest.TestCase):
+    def load(self, text):
+        f = Path(tempfile.mkdtemp(prefix="airlock-envv-")) / ".env"
+        f.write_text(text)
+        return set(detect.load_env_secrets([f]))
+
+    def test_a_comment_after_a_value(self):
+        for line, want in (("LOGIN=marigold-otter # prod", {"marigold-otter", "marigold-otter # prod"}),
+                           ("LOGIN=marigold-otter\t#prod", {"marigold-otter", "marigold-otter\t#prod"}),
+                           ("LOGIN=marigold#otter", {"marigold#otter", "marigold"}),  # as Node's dotenv reads it
+                           ('LOGIN="marigold # otter"', {"marigold # otter"}),
+                           ("LOGIN='marigold # otter'", {"marigold # otter"}),
+                           ("LOGIN=marigold-otter", {"marigold-otter"})):
+            with self.subTest(line=line):
+                self.assertEqual(self.load(line + "\n"), want)
+        for line in ('LOGIN="marigold # otter" # prod', "export LOGIN='marigold # otter' # it's prod",
+                     'LOGIN="marigold # otter"#prod', "LOGIN=`marigold # otter` # prod"):
+            with self.subTest(line=line):
+                self.assertIn("marigold # otter", self.load(line + "\n"))
+
+    def test_a_strange_line_takes_no_time(self):
+        # a .env in somebody's repo is read when a session starts there: it must not be able to stop airlock
+        t0 = time.perf_counter()
+        self.load("\n".join(['A="' + "\\" * 5000, "B='" + "\\n" * 5000, "C=x" + " " * 50000 + "y",
+                             'D="' + '"#' * 50000]) + "\n")
+        self.assertLess(time.perf_counter() - t0, 5)
+
+    def test_the_line_itself_and_the_value_alone_are_masked(self):
+        d = Path(tempfile.mkdtemp(prefix="airlock-envv-"))
+        (d / ".env").write_text("LOGIN=marigold-otter # prod box\n")
+        e = engine(env_paths=[d])
+        for text in ("LOGIN=marigold-otter # prod box", "signed in as marigold-otter ok"):
+            body = {"messages": [{"role": "user", "content": text}]}
+            e.filter_request(body, {"x-airlock-identity": "personal"})
+            self.assertNotIn("marigold", json.dumps(body))
+            self.assertNotIn("prod box", json.dumps(body))
+
+
 class EnvFiles(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp(prefix="airlock-env-"))

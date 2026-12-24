@@ -504,6 +504,25 @@ def _is_junction(e: os.DirEntry) -> bool:
     return bool(getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0))
 
 
+def _env_forms(raw: str) -> list[str]:
+    """What a program may read from the text after "=": `abc # prod` is `abc` to most, all of it to some.
+
+    Loaders differ, so every reading counts: Node's dotenv ends an unquoted value at any "#", shells and
+    Python's only at one after a space, and a quote after a backslash ends the value in some.
+    """
+    raw = raw.strip()
+    forms = [raw]
+    if raw[:1] in ("\"", "'", "`"):
+        q = raw[0]
+        for m in re.finditer(re.escape(q) + r"\s*#", raw[1:]):
+            forms.append(raw[1:m.start() + 1])
+            if len(forms) > 4:  # a line made to have thousands of these
+                break
+    else:
+        forms += [re.split(r"\s#", raw, maxsplit=1)[0].rstrip(), raw.split("#", 1)[0].rstrip()]
+    return list(dict.fromkeys(v.strip("\"'`") for v in forms))
+
+
 def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
     """Read values from .env style files, in subfolders too. Returns value -> variable name.
 
@@ -522,11 +541,11 @@ def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
                     continue
                 k, v = line.split("=", 1)
                 k = k.replace("export ", "").strip()
-                v = v.strip().strip("\"'")
-                if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
-                        and v.lower() not in {"localhost", "development", "production", "staging"}:
-                    if v not in found or env_value_type(v, k) == "SECRET":
-                        found[v] = k
+                for v in _env_forms(v):
+                    if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
+                            and v.lower() not in {"localhost", "development", "production", "staging"}:
+                        if v not in found or env_value_type(v, k) == "SECRET":
+                            found[v] = k
     return found
 
 
