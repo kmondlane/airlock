@@ -63,12 +63,14 @@ from .engine import Blocked, Ctx, Engine, SSERewriter
 FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
 HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding",
        "upgrade", "accept-encoding", "te", "trailer", "x-airlock-identity", "x-airlock-token",
-       "x-airlock-settings", "x-airlock-pid"}
+       "x-airlock-settings", "x-airlock-pid", "x-airlock-folder"}
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 NO_TOKEN = ("this session has no valid airlock token. Start it with: airlock run -- claude "
             "(with the same AIRLOCK_HOME as the proxy)")
 OTHER_SETTINGS = ("the proxy on this port was started for sessions with other settings than this one. "
                   "Restart this session with: airlock run --port N -- claude (N: a port of its own)")
+NOT_SHARED = ("another session started the proxy on this port, and this one didn't sign in with it. "
+              "Restart this session with: airlock run -- claude")
 STOPPING = "this proxy is stopping, because no session needs it any more"
 
 
@@ -215,7 +217,9 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
             # A session that shares a proxy `airlock run` started says which settings it was promised.
             # Whatever listens on its port later must have the same, or nothing goes through.
             promised = self.headers.get("x-airlock-settings")
-            if promised != settings and (promised is not None or sessions is not None):
+            if promised is None and sessions is not None:
+                return NOT_SHARED
+            if promised is not None and promised != settings:
                 return OTHER_SETTINGS
             if sessions is not None and not sessions.add(self.headers.get("x-airlock-pid")):
                 return STOPPING

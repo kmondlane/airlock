@@ -50,6 +50,11 @@ serve`. A session on a shared proxy repeats its settings in `x-airlock-settings`
 if that proxy dies and another takes the port, say one in monitor mode, the open session is refused, not
 sent on unfiltered.
 
+**In which folder.** `run` also names the folder it was started in, in `x-airlock-folder`. The proxy reads
+that folder's `.env` files before it filters the session's first request. Claude Code names its folder too,
+but not in every request: the one for a title holds your prompt and no folder, and it can be the first.
+None of the `x-airlock-` headers is sent on.
+
 ### 1. Who is asking (`proxy.py`, `Handler._admit`)
 
 Before the body is read, the headers decide whether the caller may use the proxy at all. It

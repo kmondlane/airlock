@@ -275,14 +275,22 @@ class Run(unittest.TestCase):
                                str(port or PORT), *args, "--", sys.executable, "-c", self.SHOW],
                               cwd=TMP, env=env, capture_output=True, text=True, timeout=60)
 
+    def told(self, p):
+        """The header lines the command got, but for its folder, which is checked here."""
+        lines = set(p.stdout.split("\n")) - {""}
+        folder = [x for x in lines if x.startswith("x-airlock-folder: ")]
+        self.assertEqual(len(folder), 1, p.stdout)
+        self.assertTrue(os.path.samefile(folder[0].split(": ", 1)[1], TMP))
+        return lines - set(folder)
+
     def test_passes_the_token_and_identity(self):
         p = self.run_child("--identity", "work")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(set(p.stdout.split("\n")) - {""}, {f"x-airlock-token: {token()}", "x-airlock-identity: work"})
+        self.assertEqual(self.told(p), {f"x-airlock-token: {token()}", "x-airlock-identity: work"})
 
     def test_keeps_other_headers_and_replaces_its_own(self):
         p = self.run_child("--identity", "work", headers="x-team: a\nX-Airlock-Token: old\nx-airlock-identity: personal")
-        self.assertEqual(set(p.stdout.split("\n")) - {""},
+        self.assertEqual(self.told(p),
                          {"x-team: a", f"x-airlock-token: {token()}", "x-airlock-identity: work"})
 
     def test_a_nested_run_keeps_the_outer_identity(self):

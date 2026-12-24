@@ -237,7 +237,7 @@ never sent, not even masked.
 - `python3 tests/test_leaks.py`: malformed model replies, network proxies, secret formats, links.
 - `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
 - `python3 tests/test_shared_port.py`: sessions sharing a port keep their proxy whichever closes first,
-  and are never filtered under settings they didn't start with.
+  are never filtered under another session's settings, and have their own `.env` values masked from the first request.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
 - `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.

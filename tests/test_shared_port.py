@@ -83,11 +83,11 @@ def wait_for(what, timeout=30.0):
 class Session:
     """One `airlock run`, open until it is closed or killed."""
 
-    def __init__(self, test, *args, cwd=None):
+    def __init__(self, test, *args, cwd=None, python=sys.executable):
         self.file = Path(tempfile.mkdtemp(dir=test.tmp)) / "session.json"
         with open(self.file.with_suffix(".err"), "wb") as err:
             self.proc = subprocess.Popen(
-                [sys.executable, "-m", "airlock", *test.config, "run", "--port", str(test.port), *args, "--",
+                [python, "-m", "airlock", *test.config, "run", "--port", str(test.port), *args, "--",
                  sys.executable, "-c", _CLAUDE, str(self.file)],
                 cwd=cwd or test.tmp, env=test.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=err, start_new_session=os.name == "posix")
@@ -255,6 +255,60 @@ class Closing(Shared):
         self.works(stays)
 
 
+    def test_in_a_virtual_environment(self):
+        """How pipx installs airlock. On Windows its python.exe is a small program that starts the real one
+        and takes it along when it ends."""
+        venv = self.tmp / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        python = str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+        for how in ("close", "kill", "kill_all"):
+            with self.subTest(how=how):
+                self.port = free_port()
+                first, stays = self.open(python=python), self.open(python=python)
+                getattr(first, how)()
+                time.sleep(1.5)
+                self.works(stays)
+                stays.close()
+                self.assert_gone()
+
+
+class Folders(Shared):
+    """A session's .env files count from its first request on, whoever started the proxy."""
+
+    def first_request(self, name="project"):
+        folder = self.tmp / name
+        folder.mkdir()
+        (folder / ".env").write_text("DB_PASSWORD=correcthorsebattery\n")
+        s = self.open(cwd=folder)
+        Api.seen.clear()
+        # like Claude Code's first one, which asks for a title: your prompt, and not a word on the folder
+        self.assertEqual(s.ask("why does correcthorsebattery not log me in?")[0], 200)
+        headers, body = Api.seen[0]
+        self.assertNotIn("correcthorsebattery", body)
+        self.assertEqual([h for h in headers if h.lower().startswith("x-airlock")], [])
+
+    def elsewhere(self):
+        folder = self.tmp / "elsewhere"
+        folder.mkdir()
+        return folder
+
+    def test_joining_another_session(self):
+        self.open(cwd=self.elsewhere())
+        self.first_request()
+
+    def test_joining_your_own_serve(self):
+        p = subprocess.Popen([sys.executable, "-m", "airlock", "serve", "--port", str(self.port)], cwd=self.elsewhere(),
+                             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait, 30)
+        self.addCleanup(p.kill)
+        self.assertTrue(wait_for(lambda: listening(self.port)))
+        self.first_request()
+
+    def test_a_folder_name_no_header_can_hold(self):
+        self.open(cwd=self.elsewhere())
+        self.first_request("50% caf\u00e9 \u65e5\u672c")
+
+
 class Starting(Shared):
     def test_together_on_one_port(self):
         for _ in range(3):
@@ -342,7 +396,9 @@ class Settings(Shared):
         for h in ("x-airlock-settings", "x-airlock-pid"):
             kept, s.headers = s.headers, {k: v for k, v in s.headers.items() if k != h}
             Api.seen.clear()
-            self.assertEqual((s.ask()[0], Api.seen), (403, []))
+            status, answer = s.ask()
+            self.assertEqual((status, Api.seen), (403, []))
+            self.assertNotIn("other settings", answer)
             s.headers = kept
         self.works(s)
 

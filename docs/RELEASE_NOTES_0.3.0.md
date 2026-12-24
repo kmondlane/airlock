@@ -73,8 +73,11 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   `ANTHROPIC_API_KEY` with one sentence and a next step instead of a traceback.
 
 **Harder to leak**
-- A session is never filtered under settings it didn't start with. Before, one that landed on a port
-  where another session ran in monitor mode had its requests sent unchanged.
+- A session is never filtered under another session's settings. Before, one that landed on a port
+  where another session ran in monitor mode had its requests sent unchanged. (Your own `airlock serve`
+  still takes any session, and `airlock run` says so when the settings differ.)
+- The values in a project's `.env` files are masked from the first request on, also in a session that
+  joins a running proxy. Before, the request for a title could go out with one in it.
 - Each session has its own placeholders, so a session can't be handed another session's values.
 - A file write (Write, Edit, MultiEdit, NotebookEdit) that would put a secret's placeholder into a
   file is refused, and the model is told why. Your files never get `[[SECRET_1]]`.

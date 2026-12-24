@@ -25,6 +25,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from . import __version__
 from . import config as cfgmod
@@ -191,6 +192,10 @@ def _differs(proxy: dict, monitor: bool) -> str:
             "or the config changed since)")
 
 
+# a path stays readable in a header, so it is masked like any other if a tool prints the environment
+_HEADER_SAFE = "".join(c for c in map(chr, range(32, 127)) if c != "%")
+
+
 def cmd_run(args):
     try:
         cfg = cfgmod.load(args.config)
@@ -221,6 +226,10 @@ def cmd_run(args):
         keep.append(f"x-airlock-identity: {identity}")
     if proxy["for_runs"]:
         keep += [f"x-airlock-settings: {settings}", f"x-airlock-pid: {os.getpid()}"]
+    try:  # its .env files are read before anything goes out, also by a proxy that was started elsewhere
+        keep.append(f"x-airlock-folder: {quote(os.getcwd(), safe=_HEADER_SAFE, errors='surrogateescape')}")
+    except OSError:  # the folder is gone
+        pass
     env = dict(os.environ, ANTHROPIC_BASE_URL=f"http://127.0.0.1:{args.port}",
                ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
