@@ -74,11 +74,11 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
 - A user name and password in `HTTPS_PROXY` never appear in error messages.
 
 **Fewer false alarms**
+- When the local model lists the words around a value too (a whole instruction, or
+  `DB_USER=kiosk_reader`), only the value is masked, so those words no longer end up in your files.
 - License texts, your git author name and Claude's commit trailer don't count as crossings,
   and installed copies now ship the license texts this depends on.
 - Code like `token = response.data.accessToken` is no longer masked.
-- When the local model lists the words around a value too (a whole instruction, or
-  `DB_USER=kiosk_reader`), only the value is masked, so those words no longer end up in your files.
 
 **Faster on long sessions**
 - Choosing between overlapping finds no longer compares each with every other, which took most
