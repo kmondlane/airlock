@@ -30,6 +30,8 @@ Safer
 - The dashboard runs on Next.js 16, zod 4 and env-nextjs 0.13. `npm audit` listed 4 high and 1 moderate advisories in its production dependencies on the old versions and finds none now (#13).
 
 Fixes
+- Several sessions started at once in a new airlock folder all start, with one key and one token between them. Before, some stopped with `FileExistsError` while the key file was being made, and one could have read it half-written. A key file that is damaged now stops airlock with a reason instead of being used.
+- Windows: sessions running at the same time no longer overwrite each other's lines in `serve.log` or `audit.jsonl`, so the log, `airlock report` and the dashboards no longer miss requests.
 - When the local model lists a whole instruction or `DB_USER=kiosk_reader` as private, only the private part is masked, so Claude no longer writes the instruction or the setting's name into your file. A name, email and phone listed together get a placeholder each.
 - The dashboard's Stop only stops a proxy it started, never another program that reused its process id.
 - The dashboard won't save over a config file it can't read.

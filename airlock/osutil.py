@@ -6,9 +6,13 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import time
+from pathlib import Path
+from typing import Callable
 
 IS_WINDOWS = os.name == "nt"
 
@@ -47,6 +51,97 @@ def path_within(child: str, parent: str) -> bool:
     if not c or not p:
         return False
     return c == p or c.startswith(p.rstrip("/") + "/")
+
+
+def _create_whole(path: Path, data: bytes) -> None:
+    """Put an owner-only file at `path` with all of `data` in it, unless there is one already.
+
+    The bytes go to a file of their own first, which then takes the name in one step that fails
+    if the name is taken. So nobody sees a half-written file, and the first process wins.
+    """
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            # a Windows rename refuses to replace a file; elsewhere it would, but a link doesn't
+            (os.rename if IS_WINDOWS else os.link)(tmp, path)
+        except FileExistsError:
+            pass
+        except OSError:
+            if IS_WINDOWS:
+                raise
+            # a disk without links (exFAT, some network drives): readers wait for the bytes instead
+            try:
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                    f.write(data)
+            except FileExistsError:
+                pass
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:  # it became `path`, or Windows won't let go of it: it was never used
+            pass
+
+
+def shared_secret(path: Path, new: Callable[[], bytes], whole: Callable[[bytes], bool]) -> bytes | None:
+    """The bytes every airlock process shares through `path`, made with `new()` on the first start.
+
+    Never replaces a file that is there. None if it stays unlike what `whole` expects.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for last in [False] * 40 + [True]:
+        try:
+            data = path.read_bytes()
+            if whole(data):
+                return data
+        except FileNotFoundError:
+            try:
+                _create_whole(path, new())
+                continue
+            except PermissionError:  # as below
+                if last or not IS_WINDOWS:
+                    raise
+        except PermissionError:
+            # Windows, for the moment another process (or a virus scanner) holds the file
+            if last or not IS_WINDOWS:
+                raise
+        if not last:
+            time.sleep(0.05)
+    return None
+
+
+def open_append(path: Path):
+    """Open a file several processes add to at once: each write lands whole, after all the others.
+
+    On macOS and Linux that is what "a" means, and a child given the file keeps it. On Windows "a"
+    is only a habit of the C library in the process that opened the file: it moves to the end, then
+    writes there, so two processes can pick the same spot. A child given the file as its output
+    doesn't even do that. It writes on from where the file ended when it was opened, over whatever
+    others have added since. Opened with the right to append and not to write, Windows itself puts
+    every write at the end, in the child too.
+    """
+    if not IS_WINDOWS:
+        return open(path, "ab")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    # FILE_APPEND_DATA | SYNCHRONIZE; others may read and write; OPEN_ALWAYS; FILE_ATTRIBUTE_NORMAL
+    h = k32.CreateFileW(str(path), 0x0004 | 0x00100000, 0x1 | 0x2, None, 4, 0x80, None)
+    if h == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error(), str(path))
+    return os.fdopen(msvcrt.open_osfhandle(h, os.O_APPEND), "ab")
+
+
+def log_line(text: str) -> None:
+    """One line to stderr in one write, so lines from other threads and processes can't get inside it."""
+    print(text + "\n", end="", file=sys.stderr, flush=True)
 
 
 def git_author() -> list[str]:

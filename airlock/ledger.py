@@ -16,6 +16,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import osutil
+
 SHINGLE_WORDS = 8
 _WORD = re.compile(r"[a-z0-9@._'\-]+")
 # harness-generated wrappers (Claude Code): not the user's own context
@@ -25,16 +27,16 @@ _REMINDER = re.compile(r"<(system-reminder|tools-used-before-summary|command-[a-
 # the Read tool's "   12<tab>": the same passage must match with and without them
 _LINE_NUMBER = re.compile(r"^[ \t]*\d+(?:\t|→)", re.M)
 _PENDING_DAYS = 30
+_KEY_BYTES = 32
 
 
 def _key(home: Path) -> bytes:
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
     kf = home / "key"
-    if not kf.exists():
-        fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(os.urandom(32))
-    return kf.read_bytes()
+    key = osutil.shared_secret(kf, lambda: os.urandom(_KEY_BYTES), lambda b: len(b) >= _KEY_BYTES)
+    if key is None:  # a new key here would quietly stop matching everything recorded so far
+        raise SystemExit(f"airlock: {kf} is damaged. Restore it from a backup if you have one. Otherwise delete it "
+                         f"and {home / 'ledger.db'}, then restart airlock: it forgets what each identity has seen.")
+    return key
 
 
 class Ledger:
@@ -181,5 +183,5 @@ class Ledger:
 
 
 def append_audit(home: Path, entry: dict) -> None:
-    with open(home / "audit.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    with osutil.open_append(home / "audit.jsonl") as f:
+        f.write((json.dumps(entry) + "\n").encode())

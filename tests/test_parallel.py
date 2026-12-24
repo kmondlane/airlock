@@ -14,13 +14,18 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from airlock import config, osutil  # noqa: E402
+from airlock.ledger import Ledger  # noqa: E402
 
 # each child says it is ready, then waits for the "go" file, so all of them act at the same moment
 _WAIT = """
@@ -94,7 +99,6 @@ class Together(unittest.TestCase):
 
 class Sessions(Together):
     def test_processes_starting_together_share_one_key_and_token(self):
-        from airlock.ledger import Ledger
         for round_ in range(12):
             home = self.tmp / f"home{round_}"
             got = set(self.together(_FIRST_START, home, 8))
@@ -118,7 +122,6 @@ class Sessions(Together):
 
     def test_runs_side_by_side_share_the_proxy_log(self):
         """The reported log damage: a folder already in use, with a log from before."""
-        from airlock.ledger import Ledger
         home = self.tmp / "home"
         Ledger(home).close()
         old = "airlock: refused GET: a line from an earlier session\n"
@@ -128,7 +131,8 @@ class Sessions(Together):
     def run_sessions(self, home, before="", n=4):
         (home / "config.json").write_text(json.dumps({"local_model": {"enabled": False}}), encoding="utf-8")
         ports = free_ports(n)
-        env = dict(self.env, AIRLOCK_HOME=str(home))
+        # unbuffered is the hard case: Python then writes each piece of a print on its own
+        env = dict(self.env, AIRLOCK_HOME=str(home), PYTHONUNBUFFERED="1")
         procs = [subprocess.Popen([sys.executable, "-m", "airlock", "run", "--port", str(port), "--",
                                    sys.executable, "-c", _ASK], cwd=self.tmp, env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for port in ports]
@@ -144,6 +148,50 @@ class Sessions(Together):
             self.assertIsNotNone(m, f"a damaged line in serve.log: {line!r}")
             kinds[m.group(1) or m.group(2) or m.group(3)] += 1
         self.assertEqual(kinds, {**{str(p): 1 for p in ports}, "local model": n, "refused GET": 60 * n})
+
+
+class KeyFile(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="airlock-key-"))
+
+    def key(self):
+        led = Ledger(self.home)
+        led.close()
+        return led.key
+
+    def test_a_half_written_key_is_waited_for_not_used(self):
+        # an airlock from before this fix, or a disk without links, writes the file in place
+        whole = os.urandom(32)
+        (self.home / "key").write_bytes(whole[:7])
+        t = threading.Timer(0.3, (self.home / "key").write_bytes, (whole,))
+        t.start()
+        try:
+            self.assertEqual(self.key(), whole)
+        finally:
+            t.join()
+
+    def test_a_damaged_key_or_token_stops_airlock_and_is_left_alone(self):
+        for name, read in (("key", self.key), ("token", lambda: config.proxy_token(self.home))):
+            for damaged in (b"", b"cut off"):
+                (self.home / name).write_bytes(damaged)
+                with mock.patch.object(osutil.time, "sleep"), self.assertRaises(SystemExit) as stop:
+                    read()
+                self.assertIn("is damaged", str(stop.exception))
+                self.assertEqual((self.home / name).read_bytes(), damaged)
+
+    def test_an_existing_key_and_token_are_kept(self):
+        key, token = self.key(), config.proxy_token(self.home)
+        osutil._create_whole(self.home / "key", b"n" * 32)
+        osutil._create_whole(self.home / "token", b"n" * 64)
+        self.assertEqual((self.key(), config.proxy_token(self.home)), (key, token))
+        self.assertEqual({p.name for p in self.home.iterdir()}, {"key", "token", "ledger.db"})
+
+    @unittest.skipIf(os.name == "nt", "Windows renames instead of linking")
+    def test_a_disk_without_links(self):
+        with mock.patch.object(osutil.os, "link", side_effect=PermissionError(1, "Operation not permitted")):
+            key = self.key()
+            self.assertEqual((len(key), self.key()), (32, key))
+        self.assertEqual((self.home / "key").stat().st_mode & 0o777, 0o600)
 
 
 class SharedLogs(Together):

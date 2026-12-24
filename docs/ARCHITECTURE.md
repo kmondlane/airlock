@@ -15,7 +15,7 @@ is in `airlock/`, uses only the Python standard library, and runs on your machin
 | `detect.py` | Finding private values: regex rules, `.env` loading, table columns, custom rules, the local model (`LocalModel`), and `resolve()`, which keeps one span where several overlap. |
 | `narrow.py` | Cutting what the local model listed down to the private part of it. It shows a word only when the word is on a fixed list (in the file, and `data/common_words.txt` for lower-case words in a sentence listed as a person or company); if anything else would show, the whole item is masked. |
 | `ledger.py` | `~/.airlock/ledger.db` (SQLite): keyed hashes of what each identity has seen, your `allow-crossing` exceptions and the crossing events. Also appends to `~/.airlock/audit.jsonl`. |
-| `osutil.py` | Everything that differs between macOS, Linux and Windows: paths, launching the wrapped command, desktop notifications, the console. |
+| `osutil.py` | Everything that differs between macOS, Linux and Windows: paths, launching the wrapped command, desktop notifications, the console, and files several airlocks share. |
 | `ask.py` | `airlock ask`, the strict mode where only a generic question goes to the cloud. |
 | `admin.py` | `airlock init` and `airlock doctor`. |
 | `dashboard.py` | The built-in dashboard page and the summary numbers, read from the audit log and the ledger. |
@@ -158,10 +158,17 @@ reaches the tool as `[[SECRET_1]]`.
 |---|---|---|
 | `~/.airlock/config.json` | your identities, rules and settings | |
 | `~/.airlock/token` | the secret every request must carry | |
+| `~/.airlock/key` | the random key behind every hash in the ledger. Made once, never replaced: with another key, nothing recorded so far would match | |
 | `~/.airlock/audit.jsonl` | per request: identity, counts by type, placeholder names, whether the local model was sure, why it was refused | the values |
 | `~/.airlock/ledger.db` | keyed hashes of values and passages per identity, your exceptions, crossing events | the values |
 | `~/.airlock/runs/<pid>.json` | one per open `airlock run` session: process id, proxy port, identity name, start time. Removed when the session ends, or skipped once its process is gone | anything the session sends |
+| `~/.airlock/serve.log` | what the proxies started by `airlock run` say: one line per request (identity, types masked), refusals, crossings | requests and answers |
 | memory only | each session's vault (value to placeholder), the local model's cache | |
+
+Several airlocks share this folder, one proxy per `airlock run` on its own port, so two rules hold
+(both in `osutil.py`). The key and the token are written to a file of their own that then takes the
+name in one step, so the first process wins and nobody reads half a key. Lines are added through
+`open_append`, because on Windows a plain `open(path, "a")` lets processes overwrite each other's.
 
 The vaults live only in the proxy's memory, so restarting the proxy starts every session's
 numbering again. Placeholders left in a conversation from before are noted as foreign and

@@ -60,6 +60,10 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   it was too slow or its reply was unreadable, and what to do.
 - When airlock stops a file write that would put a secret's placeholder into your file, the answer
   names the file and says why, next to Claude Code's own "missing `file_path`" error.
+- Several sessions can start at once in a new airlock folder. Before, some stopped with an error
+  while the key file was being made.
+- On Windows, sessions running side by side no longer overwrite each other's lines in the proxy
+  log and the audit log, so `airlock report` and the dashboards count every request.
 - The commands answer a missing file, a busy port, a command that isn't on PATH or a missing
   `ANTHROPIC_API_KEY` with one sentence and a next step instead of a traceback.
 
