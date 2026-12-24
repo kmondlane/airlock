@@ -46,6 +46,7 @@ _SURNAMES = frozenset({"field", "key", "line", "word", "host"})  # with a capita
 # a capitalised word before one of these is who the sentence is about: "Do is the owner", "On and Dana"
 _AFTER_NAME = frozenset({"is", "was", "are", "were", "has", "had", "does", "did", "and", "or", "can", "could",
                          "should", "would", "must"})
+_NO_VALUE = frozenset({"localhost", "true", "false", "null", "none"})  # DB_HOST=localhost
 _DAYS = frozenset("""monday tuesday wednesday thursday friday saturday sunday january february july september october
     november december""".split())
 # a capitalised ordinary word before one of these is a verb ("Update the file for Dana"), not a name
@@ -171,6 +172,8 @@ def _body(item: str, a: int, b: int, typ: str, op: str, strict: bool) -> list[tu
         # "anything else confidential" can be a plain sentence, so only a text that names a detail
         # without giving one is let go. It may use other ordinary words if it asks for two details:
         # "Owner: followed by the name and email of the kiosk contact"
+        if op and len(chunks) == 1 and chunks[0].text.lower() in _NO_VALUE:
+            return []
         if op == "=" or op and len(chunks) == 1 and chunks[0].text.lower() not in FIELD:
             return whole  # DB_USER=app_user, "Username: new_client": a value, whatever it is made of
         asks = (op or typ in ("PERSON", "ORG")) and sum(c.text in _HEADING for c in chunks) >= 2
@@ -218,10 +221,13 @@ def _usable(piece: str, public: frozenset[str]) -> bool:
                    for w in words)
 
 
-def _parts(item: str, typ: str, contact: tuple[re.Pattern, ...], strict: bool) -> list[tuple[int, int]]:
-    parts: list[tuple[int, int]] = []
+def _parts(item: str, typ: str, contact: tuple[re.Pattern, ...], public: frozenset[str],
+           strict: bool) -> list[tuple[int, int]] | None:
+    """The private parts of every line, or None when one can't be masked by itself, not even as a whole line."""
+    out: list[tuple[int, int]] = []
     for line in re.finditer(r"[^\r\n]+", item):
         a, b = line.span()
+        parts: list[tuple[int, int]] = []
         op, kind, secret, name = "", typ, None, None
         while m := _LABEL.match(item, a, b):
             if _is_label(m["label"]):
@@ -251,7 +257,14 @@ def _parts(item: str, typ: str, contact: tuple[re.Pattern, ...], strict: bool) -
         parts += _body(item, a, b, kind, op, strict)
         if name is not None and not any(e > name for _, e in parts):
             parts += _body(item, name, b, kind, ":", True)
-    return parts
+        if not all(_usable(item[s:e], public) for s, e in parts):
+            text = line.group(0).strip()  # DB_USER=admin in a list of settings: the other lines stay readable
+            if not _usable(text, public):
+                return None
+            at = item.index(text, line.start())
+            parts = [(at, at + len(text))]
+        out += parts
+    return out
 
 
 def narrow(item: str, typ: str, contact: tuple[re.Pattern, ...] = (),
@@ -265,8 +278,10 @@ def narrow(item: str, typ: str, contact: tuple[re.Pattern, ...] = (),
         return whole
     # The model says somebody is named here. If all of it is ordinary words, the name may be one of them
     # ("Client: target") or the type may be wrong ("We are closing the office"): the strict rule decides.
-    parts = _parts(item, typ, contact, False) or _parts(item, typ, contact, True)
-    if not all(_usable(item[s:e], public) for s, e in parts):
+    parts = _parts(item, typ, contact, public, False)
+    if parts == []:
+        parts = _parts(item, typ, contact, public, True)
+    if parts is None:
         return whole
     if len(parts) == 1 and not _TOKEN.search(item[:parts[0][0]] + " " + item[parts[0][1]:]):
         return whole  # only punctuation around it

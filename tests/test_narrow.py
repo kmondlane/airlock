@@ -133,6 +133,12 @@ class RealValuesInTheSamePlaces(unittest.TestCase):
         env = "DB_USER=kiosk_reader\nDB_PASSWORD=plain_word"  # listed as one: the names stay readable
         self.assertEqual(pieces(env, "OTHER"), ["kiosk_reader", "plain_word"])
 
+    def test_one_line_that_must_be_masked_whole_leaves_the_others_readable(self):
+        env = "DB_HOST=localhost\nDB_USER=kiosk_reader\nDB_NAME=database"
+        for typ in ("PERSON", "ORG", "OTHER"):
+            self.assertEqual(pieces(env, typ), ["kiosk_reader", "DB_NAME=database"])
+        self.assertEqual(pieces("Zelda Quimby\ntarget\n4471", "ORG"), ["Zelda Quimby\ntarget\n4471"])
+
     def test_an_ordinary_word_is_not_masked_everywhere(self):
         """A masked piece is masked in every session, and under another identity it is a crossing."""
         for word in ("Button", "GitHub", "Monday", "Save Button"):
