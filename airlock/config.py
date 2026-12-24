@@ -4,11 +4,11 @@ from __future__ import annotations
 import json
 import os
 import secrets
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import osutil
 from .osutil import norm_path, path_within
 
 HOME = Path(os.environ.get("AIRLOCK_HOME", "~/.airlock")).expanduser()
@@ -113,19 +113,11 @@ def proxy_token(home: Path) -> str:
 
     One per airlock home and kept between runs, so restarting the proxy doesn't cut off open sessions.
     """
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
     f = home / "token"
-    try:
-        with os.fdopen(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-            out.write(secrets.token_hex(32))
-    except FileExistsError:
-        pass
-    for _ in range(20):  # another airlock may be writing it right now
-        token = f.read_text(encoding="ascii", errors="replace").strip()
-        if len(token) >= 32:
-            return token
-        time.sleep(0.05)
-    raise SystemExit(f"airlock: {f} is damaged. Delete it, then restart airlock and your sessions.")
+    token = osutil.shared_secret(f, lambda: secrets.token_hex(32).encode(), lambda b: len(b.strip()) >= 32)
+    if token is None:
+        raise SystemExit(f"airlock: {f} is damaged. Delete it, then restart airlock and your sessions.")
+    return token.decode("ascii", errors="replace").strip()
 
 
 def _merge(base: dict, extra: dict) -> dict:

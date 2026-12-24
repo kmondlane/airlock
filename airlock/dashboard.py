@@ -314,6 +314,7 @@ def make_handler(home: Path, port: int, days: float, proxy_port: int | None = 87
 
 def serve(home: Path, port: int, days: float, open_browser: bool, proxy_port: int | None = 8787) -> None:
     from .proxy import _Server
+    Ledger(home).close()  # a damaged key stops here with a reason, not on every page
     try:
         srv = _Server(("127.0.0.1", port), make_handler(home, port, days, proxy_port))
     except OSError as e:

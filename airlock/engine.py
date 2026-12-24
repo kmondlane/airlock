@@ -257,7 +257,7 @@ class Ctx:
 
 class Engine:
     def __init__(self, cfg: Config, home: Path, local_model: detect.LocalModel | None = None,
-                 log=lambda m: print(m, file=sys.stderr, flush=True)):
+                 log=osutil.log_line):
         self.cfg = cfg
         self.home = home
         self.vaults: dict[tuple[str, str], Vault] = {}

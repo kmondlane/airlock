@@ -168,6 +168,22 @@ def check_home() -> tuple[str, str]:
     return OK, f"data folder {home}"
 
 
+def check_secrets() -> list[tuple[str, str]]:
+    """The key and the token, if airlock has made them already: a damaged one stops every start."""
+    from .ledger import _key
+    out = []
+    for name, read in (("key", _key), ("token", cfgmod.proxy_token)):
+        f = cfgmod.HOME / name
+        try:
+            if f.exists():
+                read(cfgmod.HOME)
+        except SystemExit as e:
+            out.append((FAIL, str(e).removeprefix("airlock: ")))
+        except OSError as e:
+            out.append((FAIL, f"can't read {f}: {e.strerror or e}"))
+    return out
+
+
 def check_model(cfg) -> list[tuple[str, str]]:
     lm = (cfg.local_model if cfg else cfgmod.DEFAULT_CONFIG["local_model"])
     if not lm.get("enabled"):
@@ -216,6 +232,7 @@ def check_claude() -> tuple[str, str]:
 
 def run_doctor(config_path: str | None, port: int = 8787, as_json: bool = False) -> int:
     results: list[tuple[str, str]] = [(OK, f"airlock {__version__}"), check_python(), check_home()]
+    results += check_secrets()
     cfg_results, cfg = check_config(config_path)
     results += cfg_results
     results += check_model(cfg)

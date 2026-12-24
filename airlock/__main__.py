@@ -121,8 +121,8 @@ def _start_proxy(args):
     env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     cmd = [sys.executable, "-m", "airlock"] + (["--config", args.config] if args.config else []) + \
           ["serve", "--port", str(args.port)] + (["--monitor"] if getattr(args, "monitor", False) else [])
-    log = open(log_path, "a", encoding="utf-8")
-    proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    with osutil.open_append(log_path) as log:  # shared with every other session's proxy
+        proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     deadline = time.time() + 30
     while time.time() < deadline:
         if _listening(args.port):

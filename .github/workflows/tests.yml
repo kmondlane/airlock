@@ -23,6 +23,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Windows and path tests
         run: python tests/test_windows.py
+      - name: Sessions starting and running at the same time
+        run: python tests/test_parallel.py
       - name: Detection and audit tests
         run: python tests/test_detection.py
       - name: Setup, doctor and dashboard tests
