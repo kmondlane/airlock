@@ -54,6 +54,48 @@ PLACEHOLDER_NOTE = (
 # tools that put their input on disk: a placeholder left in one would corrupt the user's file
 FILE_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
+# The text block that tells the user why a file write was refused. Claude Code itself only says that
+# the call had no file_path. The next request carries it back, and airlock takes it out there.
+_NOTICE_START, _NOTICE_END = "**airlock stopped this ", "(Message from airlock on this computer, not from Claude.)"
+
+
+def refusal_notice(tool: str, path, names: str) -> str:
+    """path: as it will be shown, so without any secret in it."""
+    named = isinstance(path, str) and 0 < len(path) <= 300 and path.isprintable() and "`" not in path
+    where = f"`{path}`" if named else "The file"
+    return (f"{_NOTICE_START}{tool}.** {where} was not changed. The change holds {names}, airlock's stand-in for a "
+            "private value it never puts into files, so the stand-in would have replaced the real value. Change "
+            f"that line yourself, or ask for an edit that leaves it alone. {_NOTICE_END}")
+
+
+def is_notice(block) -> bool:
+    text = block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
+    return isinstance(text, str) and text.strip().startswith(_NOTICE_START) and text.strip().endswith(_NOTICE_END)
+
+
+# what airlock puts in place of a refused call's input. Claude Code answers it with "file_path is missing"
+_REFUSED = re.compile(r"airlock stopped this (\w+) and the file was not changed\. It contains "
+                      r"(\[\[[A-Z]+_\d+\]\](?:, \[\[[A-Z]+_\d+\]\])*),")
+
+
+def refused_result(block: dict) -> str | None:
+    """What the model should read as the result of this call, if it is one airlock refused.
+
+    Claude Code's own error says a parameter is missing, so the model blamed its call and tried again.
+    Built from the placeholders alone: nothing else in the block is passed on."""
+    inp, name = block.get("input"), block.get("name")
+    if not isinstance(inp, dict) or list(inp) != ["airlock_refused"] or name not in FILE_WRITE_TOOLS:
+        return None
+    m = _REFUSED.match(inp["airlock_refused"]) if isinstance(inp["airlock_refused"], str) else None
+    if not m:
+        return None
+    return (f"airlock, the privacy filter on the user's computer, stopped this {name} on purpose. The file was not "
+            f"changed. Nothing was wrong with the form of the call. The change holds {m.group(2)}, which stands for a "
+            "private value that is never put into files, so the placeholder would have replaced the real value. The "
+            "same change will be stopped again, so don't retry it. Either change only other lines and leave any line "
+            "with that placeholder as it is, or tell the user that airlock stopped the change and which line they "
+            "need to change themselves.")
+
 
 _URL = re.compile(r"(?:(?:https?|ftp|wss?):|www\.|(?:^|[(<\"'=])[/\\]{2})\S*$", re.I)
 _LINK_DEF = re.compile(r"\[[^\]]+\]:\s*[^\n]*$")
@@ -210,6 +252,7 @@ class Ctx:
     side_call: bool = False
     common_texts: list = field(default_factory=list)
     pending_shingles: set = field(default_factory=set)
+    refused: dict[str, str] = field(default_factory=dict)  # id of a call airlock refused -> its result for the model
 
 
 class Engine:
@@ -472,11 +515,17 @@ class Engine:
                                     part=part)
         elif t == "tool_result":
             c = b.get("content")
-            if isinstance(c, str):
+            why = ctx.refused.get(b["tool_use_id"]) if isinstance(b.get("tool_use_id"), str) else None
+            if why and b.get("is_error"):  # airlock's own fixed words: nothing in them to mask
+                b["content"] = why
+            elif isinstance(c, str):
                 b["content"] = self.redact(c, ctx, use_llm=True, shingle=True)
             elif isinstance(c, list):
                 b["content"] = [self._block_in(x, ctx, role, in_result=True) for x in c if isinstance(x, dict)]
         elif t in ("tool_use", "server_tool_use"):
+            why = refused_result(b) if role == "assistant" and t == "tool_use" else None
+            if why and isinstance(b.get("id"), str):
+                ctx.refused[b["id"]] = why
             b["input"] = self._walk(b.get("input", {}), lambda s: self.redact(s, ctx))
         elif t in ("image", "document") and not self.cfg.allow_images:
             ctx.images_dropped += 1
@@ -591,6 +640,8 @@ class Engine:
                 msg["content"] = self.redact(c, ctx, use_llm=(role != "assistant"), shingle=(role == "user"),
                                              part=system_part if role == "system" else chat_part)
             elif isinstance(c, list):
+                if role == "assistant":  # airlock's own words to the user: the model never wrote them
+                    c = [b for b in c if not is_notice(b)] or c
                 msg["content"] = [self._block_in(b, ctx, role) for b in c if isinstance(b, dict)]
         ctx.in_system = False
         return ctx
@@ -699,8 +750,8 @@ class Engine:
     def tool_rehydrate_policy(self, tool_name: str | None) -> bool:
         return bool(tool_name) and tool_name in self.cfg.rehydrate_tools
 
-    def tool_input(self, name: str | None, inp, vault: Vault):
-        """Put values back into one whole tool call, or replace it with a refusal.
+    def tool_input(self, name: str | None, inp, vault: Vault) -> tuple[object, str | None]:
+        """Put values back into one whole tool call, or replace it with a refusal and a notice for the user.
 
         Secrets are never put back, so a file write that still holds a placeholder
         airlock handed out would leave `[[SECRET_1]]` where the real value was. The
@@ -711,29 +762,36 @@ class Engine:
         out = self._walk(inp, lambda s: self.rehydrate(s, vault, allow_secrets=False, allow_any=ok,
                                                        offered=vault.offered.get(name or "", frozenset())))
         if name not in FILE_WRITE_TOOLS:
-            return out
+            return out, None
         left: set[str] = set()
         self._walk(out, lambda s: left.update(p for p in (m.group(0) for m in PLACEHOLDER.finditer(s))
                                               if vault.stands_for_a_value(p)))
         if not left:
-            return out
+            return out, None
         names = ", ".join(sorted(left))
         self.log(f"airlock: refused {name}: it would have written {names} into a file")
+        path = (out.get("file_path") or out.get("notebook_path")) if isinstance(out, dict) else None
         return {"airlock_refused": (
             f"airlock stopped this {name} and the file was not changed. It contains {names}, which stands for "
             "a private value that is never put back into this tool, so the file would have got the placeholder "
             "instead of the real value. Use Edit on other lines and leave any line with that placeholder as it "
-            "is, or ask the user to change that line.")}
+            "is, or ask the user to change that line.")}, refusal_notice(name, path, names)
 
     def rehydrate_message(self, msg: dict, vault: Vault) -> dict:
         seen = ""  # a link can be split over two text blocks
+        content = []
         for b in msg.get("content", []) or []:
+            content.append(b)
             if b.get("type") == "text":
                 text = b.get("text", "")
                 b["text"] = self.rehydrate(text, vault, before=seen)
                 seen += text
             elif b.get("type") == "tool_use":
-                b["input"] = self.tool_input(b.get("name"), b.get("input", {}), vault)
+                b["input"], notice = self.tool_input(b.get("name"), b.get("input", {}), vault)
+                if notice:
+                    content.append({"type": "text", "text": notice})
+        if content:
+            msg["content"] = content
         return msg
 
 
@@ -750,6 +808,8 @@ class SSERewriter:
         self.vault = vault
         self.blocks: dict[int, dict] = {}
         self.pending: list[str] = []
+        self.added = 0  # notices put between the API's blocks: later blocks move up by as many
+        self.moved: dict[int, int] = {}  # by how much each of the API's blocks moved
         self.seen = ""  # all text so far, with placeholders: tells whether a secret would land in a link
 
     @staticmethod
@@ -780,6 +840,14 @@ class SSERewriter:
             d = {"type": "input_json_delta", "partial_json": text}
         return self._event("content_block_delta", {"type": "content_block_delta", "index": idx, "delta": d})
 
+    def _notice(self, idx: int, text: str) -> bytes:
+        """A whole text block of airlock's own."""
+        return (self._event("content_block_start", {"type": "content_block_start", "index": idx,
+                                                    "content_block": {"type": "text", "text": ""}})
+                + self._event("content_block_delta", {"type": "content_block_delta", "index": idx,
+                                                      "delta": {"type": "text_delta", "text": text}})
+                + self._event("content_block_stop", {"type": "content_block_stop", "index": idx}))
+
     def finish(self) -> bytes:
         """At the end of the stream: an event the upstream didn't close with a blank line."""
         return self.feed_line("") if self.pending else b""
@@ -807,16 +875,23 @@ class SSERewriter:
             return raw
         typ = data.get("type")
         name = name or typ
+        at = data.get("index")  # the API's own number for this block; data["index"] is Claude Code's
+        if isinstance(at, int):
+            if typ == "content_block_start":
+                self.moved[at] = self.added
+            if self.moved.get(at):
+                data["index"] = at + self.moved[at]
+                raw = self._event(name, data)
         if typ == "content_block_start":
             cb = data.get("content_block", {})
             kind = {"text": "text", "tool_use": "json"}.get(cb.get("type"))
             if kind:
-                self.blocks[data["index"]] = {"kind": kind, "buf": "", "name": cb.get("name"),
-                                              "hold": kind == "json" and cb.get("name") in FILE_WRITE_TOOLS,
-                                              "ok": self.e.tool_rehydrate_policy(cb.get("name"))}
+                self.blocks[at] = {"kind": kind, "buf": "", "name": cb.get("name"),
+                                   "hold": kind == "json" and cb.get("name") in FILE_WRITE_TOOLS,
+                                   "ok": self.e.tool_rehydrate_policy(cb.get("name"))}
             return raw
         if typ == "content_block_delta":
-            st = self.blocks.get(data.get("index"))
+            st = self.blocks.get(at)
             d = data.get("delta", {})
             field_ = {"text_delta": "text", "input_json_delta": "partial_json"}.get(d.get("type"))
             if st is None or field_ is None:
@@ -830,15 +905,19 @@ class SSERewriter:
             d[field_] = self._emit(st, ready)
             return self._event(name, data)
         if typ == "content_block_stop":
-            st = self.blocks.pop(data.get("index"), None)
-            out = b""
+            st = self.blocks.pop(at, None)
+            out = after = b""
             if st and st["buf"] and st["hold"]:
                 try:
-                    whole = json.dumps(self.e.tool_input(st["name"], json.loads(st["buf"]), self.vault))
+                    inp, notice = self.e.tool_input(st["name"], json.loads(st["buf"]), self.vault)
+                    whole = json.dumps(inp)
+                    if notice:
+                        after = self._notice(data["index"] + 1, notice)
+                        self.added += 1
                 except json.JSONDecodeError:
                     whole = st["buf"]  # cut off mid-call: not a call Claude Code can run
                 out = self._delta_event(data["index"], st, whole)
             elif st and st["buf"]:
                 out = self._delta_event(data["index"], st, self._emit(st, st["buf"]))
-            return out + raw
+            return out + raw + after
         return raw
