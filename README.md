@@ -41,9 +41,12 @@ cd ~/code/some-project && airlock run -- claude         # then protect for real
 Starting in monitor mode is optional but recommended: requests go out unchanged while you see
 what airlock would do on your real work. Drop `--monitor` when the report looks right.
 
-`airlock run` starts the proxy for that session if it isn't already running, and stops it when
-Claude Code exits. To keep one proxy running for every session, run `airlock serve` in its own
-terminal (then `run` uses it). `airlock dashboard --open` shows what airlock masked and blocked,
+`airlock run` starts the proxy if it isn't already running. Sessions on the same port share it, and it
+stops by itself when the last of them has ended, whichever that is. They share it only with the same
+settings: `run` won't start a session on a proxy that another session started in monitor mode, with
+another config or before you changed the config. Give that session a port of its own (`airlock run
+--port 8797 -- claude`). To keep one proxy running for every session, run `airlock serve` in its own
+terminal (then `run` uses it, and says so when its settings differ). `airlock dashboard --open` shows what airlock masked and blocked,
 and any crossings between identities, on a local page. It never shows the private values.
 
 `airlock init` asks for your work and personal folders, the work names that must never reach
@@ -233,6 +236,8 @@ never sent, not even masked.
   running real Claude Code. `npm test` in `ui/`: the dashboard never overwrites a config it can't read.
 - `python3 tests/test_leaks.py`: malformed model replies, network proxies, secret formats, links.
 - `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
+- `python3 tests/test_shared_port.py`: sessions sharing a port keep their proxy whichever closes first,
+  and are never filtered under settings they didn't start with.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
 - `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.

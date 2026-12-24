@@ -357,6 +357,18 @@ class DashboardStates(Base):
 
 
 class RunStartsProxy(Base):
+    def assert_cleared_up(self, port):
+        """The proxy notices within a second that its last session ended, and clears its marker too."""
+        def left():
+            with socket.socket() as s:
+                s.settimeout(1)
+                up = s.connect_ex(("127.0.0.1", port)) == 0
+            return up or list((self.tmp / "home" / "runs").glob("*.json"))
+        end = time.time() + 15
+        while left() and time.time() < end:
+            time.sleep(0.1)
+        self.assertFalse(left(), "the proxy or the session's marker is still there")
+
     def test_run_starts_and_stops_the_proxy(self):
         port = free_port()
         show = "import os; print(os.environ['ANTHROPIC_BASE_URL']); print(os.environ['ANTHROPIC_CUSTOM_HEADERS'])"
@@ -365,21 +377,17 @@ class RunStartsProxy(Base):
         self.assertIn(f"http://127.0.0.1:{port}", out.stdout)
         self.assertIn("x-airlock-identity: work", out.stdout)
         self.assertIn("started the proxy for this session", out.stderr)
-        self.assertEqual(list((self.tmp / "home" / "runs").glob("*.json")), [], "the session's marker is gone")
-        time.sleep(0.5)
-        with self.assertRaises(OSError):
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        self.assert_cleared_up(port)
 
     def test_run_marks_its_session_open_while_the_command_runs(self):
         port = free_port()
-        home = self.tmp / "home"
         show = ("import json, os, pathlib; d = pathlib.Path(os.environ['AIRLOCK_HOME']) / 'runs'; "
                 "print(json.dumps([json.loads(f.read_text()) for f in d.glob('*.json')]))")
         out = self.airlock("run", "--port", str(port), "--identity", "work", "--", sys.executable, "-c", show)
         self.assertEqual(out.returncode, 0, out.stderr)
         seen = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual([(r["port"], r["identity"]) for r in seen], [(port, "work")])
-        self.assertEqual(list((home / "runs").glob("*.json")), [])
+        self.assert_cleared_up(port)
 
     def test_no_start_fails_when_nothing_listens(self):
         out = self.airlock("run", "--no-start", "--port", str(free_port()), "--", sys.executable, "-c", "pass")

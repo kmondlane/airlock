@@ -290,6 +290,20 @@ class Starting(Shared):
             one.server_close()
 
 
+    def test_nobody_is_let_in_once_the_proxy_is_stopping(self):
+        from airlock.runs import Sessions
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait(30)
+        s = Sessions(gone.pid)
+        self.assertFalse(s.add("me") or s.add("") or s.add(None))
+        self.assertTrue(s.over())
+        self.assertFalse(s.add(str(os.getpid())))
+        self.assertTrue(s.over())
+        s = Sessions(gone.pid)
+        self.assertTrue(s.add(str(os.getpid())))
+        self.assertFalse(s.over())
+
+
 class Settings(Shared):
     def test_a_session_does_not_join_one_in_monitor_mode(self):
         """It would send everything unchanged while its owner thinks it is filtered."""
@@ -321,6 +335,16 @@ class Settings(Shared):
         Api.seen.clear()
         s.ask("see ACME-123")
         self.assertNotIn("ACME-123", Api.seen[0][1])
+
+    def test_a_session_that_names_no_settings_is_refused(self):
+        """Set up by hand, or by an older airlock: it can't know whose proxy this is."""
+        s = self.open()
+        for h in ("x-airlock-settings", "x-airlock-pid"):
+            kept, s.headers = s.headers, {k: v for k, v in s.headers.items() if k != h}
+            Api.seen.clear()
+            self.assertEqual((s.ask()[0], Api.seen), (403, []))
+            s.headers = kept
+        self.works(s)
 
     def test_another_airlock_folder_does_not_join(self):
         s = self.open()

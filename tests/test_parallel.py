@@ -143,6 +143,8 @@ class Sessions(Together):
         self.assertTrue(log.startswith(before), "earlier lines are kept")
         kinds = Counter()
         for line in log[len(before):].splitlines():
+            if re.fullmatch(r"airlock: no session needs the proxy on port \d+ any more; stopped", line):
+                continue  # each proxy says so within a second of its session's end, so maybe not yet
             m = re.fullmatch(r"airlock: (?:listening on http://127\.0\.0\.1:(\d+) -> \S+"
                              r"|(local model) OFF .* private values loaded|(refused GET): .+)", line)
             self.assertIsNotNone(m, f"a damaged line in serve.log: {line!r}")

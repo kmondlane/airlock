@@ -19,7 +19,7 @@ is in `airlock/`, uses only the Python standard library, and runs on your machin
 | `ask.py` | `airlock ask`, the strict mode where only a generic question goes to the cloud. |
 | `admin.py` | `airlock init` and `airlock doctor`. |
 | `dashboard.py` | The built-in dashboard page and the summary numbers, read from the audit log and the ledger. |
-| `runs.py` | Which `airlock run` sessions are open, so both dashboards only call a stopped proxy a problem when a session needs it. |
+| `runs.py` | Which `airlock run` sessions are open, so a proxy that `run` started stops when its last session ends, and both dashboards only call a stopped proxy a problem when a session needs it. |
 | `common/` | License texts (MIT, ISC, BSD, Apache 2.0, MPL) whose passages never count as a crossing. |
 | `data/` | A list of given names used by the name rules. |
 
@@ -33,18 +33,36 @@ and `tests/` the test scripts CI runs.
 `ANTHROPIC_BASE_URL` pointing at it and the token in a header. From then on each call goes
 through these steps.
 
+**Whose proxy it is.** A proxy that `run` starts belongs to every session on its port, not to the one
+that started it. A short-lived helper starts it in a console or terminal session of its own, so
+closing or killing a session, its terminal or everything it started doesn't take the proxy along.
+The proxy keeps the process ids of its sessions (`runs.Sessions`): `run` signs in with its own before
+the command starts, and each request names it again. Twice a second the proxy looks whether any is
+still there, and stops when none is. Signing in and stopping share a lock, so a session is never let
+in by a proxy that is about to stop; `run` then starts a new one. A proxy you start with `airlock
+serve` stops when you stop it.
+
+**Under which settings.** `config.settings_id` sums up everything that decides how a proxy filters and
+where it sends the result: the config (without the allow list and custom rules, which are re-read),
+the mode, the local model, the API address and the version. `run` compares its own with the proxy's.
+If they differ it stops when the proxy is another session's, and says so when it is your own `airlock
+serve`. A session on a shared proxy repeats its settings in `x-airlock-settings` with each request. So
+if that proxy dies and another takes the port, say one in monitor mode, the open session is refused, not
+sent on unfiltered.
+
 ### 1. Who is asking (`proxy.py`, `Handler._admit`)
 
 Before the body is read, the headers decide whether the caller may use the proxy at all. It
 answers only to a `Host` of `127.0.0.1`, `localhost` or `::1` when it listens on loopback (as it does
 by default), refuses anything a browser sends (`Origin`,
 `Sec-Fetch-Site`), and needs the `x-airlock-token` header to match `~/.airlock/token`. A
-named identity in `x-airlock-identity` must exist in the config. A refusal is a 403 with the
+named identity in `x-airlock-identity` must exist in the config, and the settings in
+`x-airlock-settings` must be the proxy's own (a proxy that `run` started needs them). A refusal is a 403 with the
 reason and is written to the audit log (the same reason at most once a minute, so a stranger
 can't fill it). The one exception is Claude Code's own startup check, `HEAD /api/hello` without a
 token or body: it gets the same 403, but it isn't logged as a blocked request. Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
-private. `/_airlock/check`, which gives the proxy's process id so the dashboard can stop the
-proxy it started, needs the token like everything else.
+private. `/_airlock/check` needs the token like everything else. It gives the proxy's process id, so the
+dashboard can stop the proxy it started, and its settings, so `airlock run` can compare them and sign in.
 
 ### 2. What may go through (`proxy.py`, `do_POST`)
 
@@ -161,11 +179,11 @@ reaches the tool as `[[SECRET_1]]`.
 | `~/.airlock/key` | the random key behind every hash in the ledger. Made once, never replaced: with another key, nothing recorded so far would match | |
 | `~/.airlock/audit.jsonl` | per request: identity, counts by type, placeholder names, whether the local model was sure, why it was refused | the values |
 | `~/.airlock/ledger.db` | keyed hashes of values and passages per identity, your exceptions, crossing events | the values |
-| `~/.airlock/runs/<pid>.json` | one per open `airlock run` session: process id, proxy port, identity name, start time. Removed when the session ends, or skipped once its process is gone | anything the session sends |
+| `~/.airlock/runs/<pid>.json` | one per open `airlock run` session: process id, proxy port, identity name, start time. Removed when the session or its proxy ends, or skipped once its process is gone | anything the session sends |
 | `~/.airlock/serve.log` | what the proxies started by `airlock run` say: one line per request (identity, types masked), refusals, crossings | requests and answers |
 | memory only | each session's vault (value to placeholder), the local model's cache | |
 
-Several airlocks share this folder, one proxy per `airlock run` on its own port, so two rules hold
+Several airlocks share this folder, one proxy per port, so two rules hold
 (both in `osutil.py`). The key and the token are written to a file of their own that then takes the
 name in one step, so the first process wins and nobody reads half a key. Lines are added through
 `open_append`, because on Windows a plain `open(path, "a")` lets processes overwrite each other's.
