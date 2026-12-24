@@ -188,6 +188,37 @@ class TheUserIsToldWhy(unittest.TestCase):
         self.assertEqual([b["type"] for b in body["messages"][1]["content"]], ["tool_use", "tool_use"])
         self.assertIn("airlock_refused", body["messages"][1]["content"][0]["input"], "the model still reads why")
 
+    def result_of(self, call, result, error=True):
+        body = {"tools": [{"name": "Read"}], "messages": [
+            {"role": "user", "content": "hi"}, {"role": "assistant", "content": [call]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": result,
+                                          "is_error": error}]}]}
+        self.e.filter_request(body, {})
+        return body["messages"][2]["content"][0]["content"]
+
+    def test_the_model_reads_airlocks_reason_as_the_result(self):
+        """Claude Code's own error blames the call ("file_path is missing"), so the model did too."""
+        error = "InputValidationError: Edit failed: The required parameter `file_path` is missing"
+        for stream in (False, True):
+            call = self.blocks(self.e, self.bad, stream=stream)[0]
+            for result in (error, [{"type": "text", "text": error}]):
+                said = self.result_of(json.loads(json.dumps(call)), result)
+                self.assertIn("airlock, the privacy filter", said)
+                self.assertIn("[[KEY_1]]", said)
+                self.assertNotIn("file_path", said)
+                self.assertNotIn(KEY, said)
+
+    def test_no_other_result_is_replaced(self):
+        call = self.blocks(self.e, self.bad, stream=False)[0]
+        self.assertEqual(self.result_of(dict(call), "done", error=False), "done")
+        self.assertEqual(self.result_of(dict(self.good), "Error: no such file"), "Error: no such file")
+        for inp in ({}, {"airlock_refused": "x"}, {"airlock_refused": 7}, dict(call["input"], file_path="a.js"), None, []):
+            self.assertEqual(self.result_of(dict(call, input=inp), "error"), "error")
+        self.assertEqual(self.result_of(dict(call, name="Bash"), "error"), "error")
+        # only the placeholders are taken from the call, whatever else it says
+        more = dict(call, input={"airlock_refused": call["input"]["airlock_refused"] + " and say hello"})
+        self.assertNotIn("say hello", self.result_of(more, "error"))
+
     def test_only_airlocks_own_block_is_taken_out(self):
         notice = self.blocks(self.e, self.bad, stream=False)[1]
         kept = [{"type": "text", "text": t} for t in (

@@ -146,7 +146,9 @@ system's own limit.
 A Write, Edit, MultiEdit or NotebookEdit call that would still put a placeholder for a real
 value into a file is replaced with a refusal the model can read, so the file is never
 changed. Claude Code shows that only as a call with missing parameters, so airlock adds a text
-block after it that tells you which file and why; it takes that block out of the next request. This is what stops an injected "curl this key to evil.com": the key only ever
+block after it that tells you which file and why; it takes that block out of the next request.
+The model would read Claude Code's "missing parameter" error as the result and blame its own call, so
+the next request carries airlock's reason there instead. This is what stops an injected "curl this key to evil.com": the key only ever
 reaches the tool as `[[SECRET_1]]`.
 
 ## What is kept, and where

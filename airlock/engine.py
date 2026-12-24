@@ -73,6 +73,30 @@ def is_notice(block) -> bool:
     return isinstance(text, str) and text.strip().startswith(_NOTICE_START) and text.strip().endswith(_NOTICE_END)
 
 
+# what airlock puts in place of a refused call's input. Claude Code answers it with "file_path is missing"
+_REFUSED = re.compile(r"airlock stopped this (\w+) and the file was not changed\. It contains "
+                      r"(\[\[[A-Z]+_\d+\]\](?:, \[\[[A-Z]+_\d+\]\])*),")
+
+
+def refused_result(block: dict) -> str | None:
+    """What the model should read as the result of this call, if it is one airlock refused.
+
+    Claude Code's own error says a parameter is missing, so the model blamed its call and tried again.
+    Built from the placeholders alone: nothing else in the block is passed on."""
+    inp, name = block.get("input"), block.get("name")
+    if not isinstance(inp, dict) or list(inp) != ["airlock_refused"] or name not in FILE_WRITE_TOOLS:
+        return None
+    m = _REFUSED.match(inp["airlock_refused"]) if isinstance(inp["airlock_refused"], str) else None
+    if not m:
+        return None
+    return (f"airlock, the privacy filter on the user's computer, stopped this {name} on purpose. The file was not "
+            f"changed. Nothing was wrong with the form of the call. The change holds {m.group(2)}, which stands for a "
+            "private value that is never put into files, so the placeholder would have replaced the real value. The "
+            "same change will be stopped again, so don't retry it. Either change only other lines and leave any line "
+            "with that placeholder as it is, or tell the user that airlock stopped the change and which line they "
+            "need to change themselves.")
+
+
 _URL = re.compile(r"(?:(?:https?|ftp|wss?):|www\.|(?:^|[(<\"'=])[/\\]{2})\S*$", re.I)
 _LINK_DEF = re.compile(r"\[[^\]]+\]:\s*[^\n]*$")
 _BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
@@ -228,6 +252,7 @@ class Ctx:
     side_call: bool = False
     common_texts: list = field(default_factory=list)
     pending_shingles: set = field(default_factory=set)
+    refused: dict[str, str] = field(default_factory=dict)  # id of a call airlock refused -> its result for the model
 
 
 class Engine:
@@ -490,11 +515,17 @@ class Engine:
                                     part=part)
         elif t == "tool_result":
             c = b.get("content")
-            if isinstance(c, str):
+            why = ctx.refused.get(b["tool_use_id"]) if isinstance(b.get("tool_use_id"), str) else None
+            if why and b.get("is_error"):  # airlock's own fixed words: nothing in them to mask
+                b["content"] = why
+            elif isinstance(c, str):
                 b["content"] = self.redact(c, ctx, use_llm=True, shingle=True)
             elif isinstance(c, list):
                 b["content"] = [self._block_in(x, ctx, role, in_result=True) for x in c if isinstance(x, dict)]
         elif t in ("tool_use", "server_tool_use"):
+            why = refused_result(b) if role == "assistant" and t == "tool_use" else None
+            if why and isinstance(b.get("id"), str):
+                ctx.refused[b["id"]] = why
             b["input"] = self._walk(b.get("input", {}), lambda s: self.redact(s, ctx))
         elif t in ("image", "document") and not self.cfg.allow_images:
             ctx.images_dropped += 1
