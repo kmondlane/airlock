@@ -36,6 +36,7 @@ class Span:
     value: str
     source: str  # rule name, "env", "deny:<identity>", "llm", "vault"
     owner: str | None = None  # identity that owns this value, if known
+    parts: tuple["Span", ...] = ()  # finds inside a widened span that count by themselves too
 
     @property
     def length(self) -> int:
@@ -210,6 +211,7 @@ def rule_spans(text: str) -> list[Span]:
     out: list[Span] = []
     # never re-mask our own placeholders (e.g. the digits in [[PHONE_12]])
     held = [m.span() for m in _PLACEHOLDER.finditer(text)]
+    logins: set[int] = set()  # where the password or token in a URL ends: "pw@db.example" isn't an email
     for name, typ, pat, group in _RULES:
         for m in pat.finditer(text):
             value = m.group(group)
@@ -248,8 +250,12 @@ def rule_spans(text: str) -> list[Span]:
                 if not_private(value) or value.split()[-1].lower().strip(".") in _NOT_SURNAME:
                     continue
             elif name == "email":
+                if start + value.index("@") in logins:
+                    continue
                 if value.lower().startswith(("noreply@", "no-reply@", "git@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
                     continue
+            if name in ("url-password", "url-token"):
+                logins.add(end)
             out.append(Span(start, end, typ, value, name))
     for m in re.finditer(_PEM_END, text):  # the rest of a key whose BEGIN line isn't in this text
         lo = max(0, m.start() - 16000)
@@ -779,3 +785,31 @@ def resolve(spans: list[Span]) -> list[Span]:
         ends.insert(j, s.end)
         chosen.append(s)
     return sorted(chosen, key=lambda s: s.start)
+
+
+def widen(kept: list[Span], spans: list[Span], text: str) -> list[Span]:
+    """Grow what resolve() kept over every find it overlapped, so no part of a dropped one is sent.
+
+    The email dana@mail.acme.example around a MAIL_DOMAIN from .env becomes one secret, not
+    "dana@" and a placeholder. The result has the type of the kept find, a secret one first,
+    and belongs to the identity that owned any of the finds.
+    """
+    out: list[Span] = []
+    rest = iter(sorted((s for s in spans if s.length > 0), key=lambda s: s.start))
+    s = next(rest, None)
+    chosen = {id(k) for k in kept}
+    while s is not None:
+        group, end = [s], s.end
+        while (s := next(rest, None)) is not None and s.start < end:
+            group.append(s)
+            end = max(end, s.end)
+        start = group[0].start
+        mine = [g for g in group if id(g) in chosen]
+        top = min(mine, key=lambda g: (g.type not in SECRET_TYPES, -g.length, g.owner is None, g.start))
+        owner = top.owner or next((g.owner for g in group if g.owner), None)
+        # also when the kept find covers it all: a term of one identity can stand inside a longer one of another
+        if (top.start, top.end, top.owner) != (start, end, owner) or any(g.owner not in (None, owner) for g in group):
+            parts = {g.value: g for g in reversed(group) if (id(g) in chosen or g.owner) and g.length < end - start}
+            top = Span(start, end, top.type, text[start:end], top.source, owner, tuple(parts.values()))
+        out.append(top)
+    return out

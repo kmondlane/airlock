@@ -372,7 +372,7 @@ class Engine:
                                   ctx)
         if self.allow:
             sp = [x for x in sp if not self._allowed(x)]
-        return detect.resolve(sp)
+        return detect.widen(detect.resolve(sp), sp, text)
 
     @staticmethod
     def _user_echoes(text: str, sp: list[detect.Span]) -> list[detect.Span]:
@@ -422,13 +422,16 @@ class Engine:
             typ = self.known.setdefault(s.value, s.type)
             out.append(ctx.vault.placeholder(s.value, typ))
             pos = s.end
-            owner = s.owner or (self.static.get(s.value, (None, None, None))[2])
-            key = s.value.lower()
-            if key not in ctx.findings or (owner and not ctx.findings[key].owner):
-                prev_cross = ctx.findings[key].cross if key in ctx.findings else False
-                ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
-            if not ctx.in_system and not any(a <= s.start and s.end <= b for a, b in harness):
-                ctx.findings[key].cross = True
+            for f in (s, *s.parts):
+                if f is not s:
+                    typ = self.known.setdefault(f.value, f.type)
+                owner = f.owner or (self.static.get(f.value, (None, None, None))[2])
+                key = f.value.lower()
+                if key not in ctx.findings or (owner and not ctx.findings[key].owner):
+                    prev_cross = ctx.findings[key].cross if key in ctx.findings else False
+                    ctx.findings[key] = Finding(f.value, typ, f.source, owner, prev_cross)
+                if not ctx.in_system and not any(a <= f.start and f.end <= b for a, b in harness):
+                    ctx.findings[key].cross = True
         out.append(text[pos:])
         return "".join(out)
 

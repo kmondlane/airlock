@@ -77,7 +77,8 @@ known this run, your denylist and account emails and `.env` values, custom rules
 rules, table columns, and a user name repeated from a home path. Then, for text the model
 should read, the local model. Values you marked with `airlock allow` are then dropped from
 the list. Where spans overlap, `detect.resolve` keeps one: a secret
-first, then the longer span, then one that says whose value it is, then the earlier one. Each kept span is swapped for its placeholder, such as `[[EMAIL_2]]`, from the
+first, then the longer span, then one that says whose value it is, then the earlier one. `detect.widen` then grows that one over everything
+it overlapped, so no part of the others is sent; it keeps the secret's type and the owner. Each such span is swapped for its placeholder, such as `[[EMAIL_2]]`, from the
 session's vault.
 
 Claude Code's own text (the system prompt and `<system-reminder>` blocks) gets the rules but
