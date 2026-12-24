@@ -118,6 +118,16 @@ export function proxyNote(p: ProxyInput, started: string): string {
   return "Claude Code sessions routed through airlock can't reach Anthropic until it runs. Nothing is sent unfiltered.";
 }
 
+/** Settings, under "Fail closed". `onUnsure` is on_model_unsure in config.json, which has its own rule. */
+export function failClosedHint(onUnsure: "allow" | "block"): string {
+  return (
+    "If the local model is down or too slow, refuse the request instead of sending it with rules only. " +
+    (onUnsure === "block"
+      ? 'If it answers but isn\'t sure, the request is always refused, because on_model_unsure is "block" in config.json.'
+      : 'If it answers but isn\'t sure, the request is still sent, with everything that was found masked. To refuse those too, set "on_model_unsure": "block" in config.json.')
+  );
+}
+
 export type RequestInput = {
   blocked: string | null;
   monitor: boolean;

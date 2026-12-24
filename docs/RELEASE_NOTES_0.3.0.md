@@ -47,6 +47,8 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   it for each session. `airlock dashboard` also says what happened to requests the local model
   failed on: refused, sent with rules only, or sent unchanged in monitor mode.
 
+- The Proxy log page in `ui/` shows the proxies `airlock run` starts too, and Requests shows dates.
+
 **Clearer when something goes wrong**
 - When the API can't be reached, the error says why (no network, nothing listening, the HTTPS
   proxy refused, a certificate that can't be verified) and that nothing was sent. A connection

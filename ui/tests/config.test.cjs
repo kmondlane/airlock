@@ -65,3 +65,16 @@ test("the first save works when there is no config file yet", () => {
   writeSettings(/** @type {any} */ (DEFAULTS));
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).default_identity, "personal");
 });
+
+test("what happens when the model is unsure is read the way the proxy reads it, and a save keeps it", () => {
+  const py = fs.readFileSync(path.resolve(__dirname, "..", "..", "airlock", "config.py"), "utf8");
+  const pyDefault = /"on_model_unsure": "(\w+)"/.exec(py)?.[1];
+  assert.equal(readSettings().onModelUnsure, pyDefault, "the default here must be the proxy's");
+  for (const [value, means] of [["block", "block"], ["allow", "allow"], ["BLOCK", "allow"], [null, "allow"]]) {
+    fs.writeFileSync(file, JSON.stringify({ on_model_unsure: value }));
+    assert.equal(readSettings().onModelUnsure, means);
+  }
+  fs.writeFileSync(file, JSON.stringify({ on_model_unsure: "block" }));
+  writeSettings({ ...readSettings().settings, desktop_notifications: false });
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).on_model_unsure, "block");
+});

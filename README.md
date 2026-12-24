@@ -5,7 +5,7 @@
 airlock is a small local proxy for Claude Code. Every request passes through it on your
 laptop. A rule engine and a local model (Ollama) swap private details for placeholders like
 `[[EMAIL_1]]` and `[[SECRET_2]]`. The answer is put back together locally, so you and your
-files see the real values. If anything is unsure or broken, the request is refused and
+files see the real values. If the local model is down or anything breaks, the request is refused and
 nothing is sent.
 
 It also keeps your **identities** apart. Tag sessions as `work` or `personal` and airlock

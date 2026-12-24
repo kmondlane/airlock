@@ -3,11 +3,12 @@ import "server-only";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  existsSync,
+  closeSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   rmSync,
   statSync,
@@ -26,6 +27,7 @@ import {
   PROXY_STATE_PATH,
   PROXY_TOKEN_PATH,
   REPO_ROOT,
+  RUN_LOG_PATH,
   configArgs,
   hasPackage,
   python,
@@ -225,7 +227,7 @@ export async function startProxy(port: number, upstream: string) {
     if (child.exitCode !== null || child.signalCode !== null) break;
     await sleep(250);
   }
-  throw new Error(`The proxy did not start. Last log lines:\n${proxyLog(8).join("\n")}`);
+  throw new Error(`The proxy did not start. Last log lines:\n${tail(PROXY_LOG_PATH, 8).join("\n")}`);
 }
 
 export async function stopProxy() {
@@ -247,12 +249,40 @@ export async function stopProxy() {
   return proxyStatus(m.port);
 }
 
-export function proxyLog(lines = 200): string[] {
-  if (!existsSync(PROXY_LOG_PATH)) return [];
-  const size = statSync(PROXY_LOG_PATH).size;
-  const text = readFileSync(PROXY_LOG_PATH, "utf8").slice(Math.max(0, size - 64_000));
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).filter(Boolean).slice(-lines);
+const LOG_TAIL = 64_000;
+
+/** The last lines of a log. These files only ever grow, so just their end is read. */
+function tail(file: string, lines: number): string[] {
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch {
+    return [];
+  }
+  try {
+    const from = Math.max(0, statSync(file).size - LOG_TAIL);
+    const buf = Buffer.alloc(LOG_TAIL);
+    let text = buf.toString("utf8", 0, readSync(fd, buf, 0, LOG_TAIL, from));
+    if (from > 0) text = text.slice(text.indexOf("\n") + 1); // it starts in the middle of a line
+    // eslint-disable-next-line no-control-regex
+    return text.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).filter(Boolean).slice(-lines);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** "dashboard": proxies started from here. "run": proxies `airlock run` started for a session. */
+export type LogSource = "dashboard" | "run";
+
+const LOGS: Record<LogSource, string> = { dashboard: PROXY_LOG_PATH, run: RUN_LOG_PATH };
+
+/** One of the two logs: the one asked for, else the one written to last. `sources`: the ones that exist. */
+export function proxyLogs(want?: LogSource, lines = 300): { source: LogSource; sources: LogSource[]; lines: string[] } {
+  const written = (s: LogSource) => statSync(LOGS[s], { throwIfNoEntry: false })?.mtimeMs ?? -1;
+  const sources = (Object.keys(LOGS) as LogSource[]).filter((s) => written(s) >= 0);
+  const newest = [...sources].sort((a, b) => written(b) - written(a))[0];
+  const source = want ?? newest ?? "dashboard";
+  return { source, sources, lines: tail(LOGS[source], lines) };
 }
 
 // ------------------------------------------------------------------ Ollama

@@ -4,6 +4,7 @@ import { type ReactNode } from "react";
 
 import { SaveBar, useSettingsDraft } from "~/app/_components/settings-draft";
 import { useStatus } from "~/app/_components/shell";
+import { failClosedHint } from "~/app/_components/states";
 import {
   Badge,
   ErrorNote,
@@ -56,7 +57,7 @@ export function SettingsView() {
               <Row
                 id="fail-closed"
                 label="Fail closed"
-                hint="If the local model is down, slow or unsure, refuse the request instead of sending it with rules only."
+                hint={failClosedHint(s.q.data?.onModelUnsure ?? "allow")}
                 warn={!d.fail_closed && "Off: requests can leave with only the rules checking them."}
                 control={<Toggle id="fail-closed" label="Fail closed" checked={d.fail_closed} onChange={(v) => s.update((x) => (x.fail_closed = v))} />}
               />

@@ -25,7 +25,7 @@ DEFAULT_CONFIG = {
         "model": "qwen2.5:3b",
         "timeout": 90,
     },
-    # strict: block the request when the local model fails or is unsure
+    # strict: block the request when the local model fails
     "fail_closed": True,
     # allow | block : what to do when the local model answers but says it is unsure.
     # Small models say "unsure" about plain requests, so by default the request goes out

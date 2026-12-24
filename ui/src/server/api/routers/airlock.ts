@@ -7,7 +7,7 @@ import {
   ingest,
   ollamaSetLoaded,
   ollamaStatus,
-  proxyLog,
+  proxyLogs,
   proxyStatus,
   startProxy,
   stopProxy,
@@ -129,7 +129,9 @@ export const airlockRouter = createTRPCRouter({
     return readSettings();
   }),
 
-  proxyLog: publicProcedure.query(() => proxyLog(300)),
+  proxyLog: publicProcedure
+    .input(z.object({ source: z.enum(["dashboard", "run"]).optional() }))
+    .query(({ input }) => proxyLogs(input.source)),
 
   startProxy: publicProcedure
     .input(z.object({ upstream: z.string().url().default("https://api.anthropic.com") }))

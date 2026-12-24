@@ -26,12 +26,11 @@ export function ago(ts: number, now: number) {
   return `${Math.floor(s / 86_400)}d ago`;
 }
 
-export function clock(ts: number) {
-  return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
+/** Date and time, with the year only when it isn't this one: the audit log is never trimmed. */
 export function stamp(ts: number) {
-  return new Date(ts * 1000).toLocaleString([], {
+  const d = new Date(ts * 1000);
+  return d.toLocaleString([], {
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -97,7 +96,7 @@ export function Badge({ tone = "idle", children }: { tone?: Tone; children: Reac
     accent: "bg-accent-soft text-accent",
   };
   return (
-    <span className={cx("inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium", map[tone])}>
+    <span className={cx("inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] font-medium", map[tone])}>
       {children}
     </span>
   );
