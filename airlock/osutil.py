@@ -135,7 +135,9 @@ def open_append(path: Path):
     # FILE_APPEND_DATA | SYNCHRONIZE; others may read and write; OPEN_ALWAYS; FILE_ATTRIBUTE_NORMAL
     h = k32.CreateFileW(str(path), 0x0004 | 0x00100000, 0x1 | 0x2, None, 4, 0x80, None)
     if h == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error(), str(path))
+        e = ctypes.WinError(ctypes.get_last_error())
+        e.filename = str(path)
+        raise e
     return os.fdopen(msvcrt.open_osfhandle(h, os.O_APPEND), "ab")
 
 

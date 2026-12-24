@@ -179,6 +179,22 @@ class KeyFile(unittest.TestCase):
                 self.assertIn("is damaged", str(stop.exception))
                 self.assertEqual((self.home / name).read_bytes(), damaged)
 
+    def test_doctor_reports_a_damaged_key_or_token(self):
+        def doctor():
+            r = subprocess.run([sys.executable, "-m", "airlock", "doctor", "--port", str(free_ports(1)[0]), "--json"],
+                               cwd=self.home, env=dict(os.environ, PYTHONPATH=str(ROOT), AIRLOCK_HOME=str(self.home)),
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            checks = json.loads(r.stdout)["checks"]
+            return [c["message"] for c in checks if c["status"] == "fail" and "is damaged" in c["message"]]
+        self.assertEqual(doctor(), [])
+        self.assertFalse((self.home / "key").exists() or (self.home / "token").exists(), "doctor makes neither")
+        self.key(), config.proxy_token(self.home)
+        self.assertEqual(doctor(), [])
+        for name in ("key", "token"):
+            (self.home / name).write_bytes(b"cut off")
+        self.assertEqual([m.split(" is damaged")[0] for m in doctor()],
+                         [str(self.home / "key"), str(self.home / "token")])
+
     def test_an_existing_key_and_token_are_kept(self):
         key, token = self.key(), config.proxy_token(self.home)
         osutil._create_whole(self.home / "key", b"n" * 32)
@@ -195,6 +211,12 @@ class KeyFile(unittest.TestCase):
 
 
 class SharedLogs(Together):
+    def test_a_log_that_cannot_be_opened_says_which_and_why(self):
+        with self.assertRaises(OSError) as e:  # a folder is in the way
+            osutil.open_append(self.tmp)
+        self.assertEqual(str(e.exception.filename), str(self.tmp))
+        self.assertNotIn(str(self.tmp), e.exception.strerror)
+
     def test_audit_lines_from_several_proxies_all_arrive(self):
         home = self.tmp / "home"
         home.mkdir()
