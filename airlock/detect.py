@@ -745,7 +745,7 @@ class LocalModel:
             for t, typ in items:
                 found[t] = typ
         for t, typ in found.items():
-            parts = narrow(t, typ, _CONTACT)
+            parts = narrow(t, typ, _CONTACT, _STOP)
             i = text.find(t)
             while i != -1:
                 out += [Span(i + a, i + b, typ, t[a:b], "llm") for a, b in parts]

@@ -32,7 +32,7 @@ def run(text, *items, **raw):
 
 
 def pieces(item, typ="PERSON"):
-    return [item[a:b] for a, b in narrow.narrow(item, typ, detect._CONTACT)]
+    return [item[a:b] for a, b in narrow.narrow(item, typ, detect._CONTACT, detect._STOP)]
 
 
 class ReportedCases(unittest.TestCase):
@@ -105,10 +105,56 @@ class RealValuesInTheSamePlaces(unittest.TestCase):
                           ("Johnson and Johnson", "ORG")]:
             self.assertEqual(pieces(item, typ), [item])
         self.assertEqual(pieces("Ask Will to sign the contract"), ["Ask Will"])
-        self.assertEqual(pieces("Target wants the contract", "ORG"), ["Target"])
-        self.assertIn("dana", pieces("Talk to dana about it"))
+        self.assertEqual(pieces("Talk to dana about it"), ["Talk to dana about it"])
+        self.assertEqual(pieces("Update the file for dana"), ["dana"])
+
+    def test_a_name_that_is_an_ordinary_word_is_not_let_go(self):
+        """The model says somebody is named here. When only ordinary words are left, one of them may be the name."""
+        for item in ["Client: target", "Client: Target", "Client is target", "Owner: @target", "Target wants the contract",
+                     "Owner: Key signs the contract", "Key and Quimby", "Do, Zelda Quimby", "Line: owner", "Owner: Field", "Codename: project light"]:
+            self.assertEqual(pieces(item, "ORG"), [item])
+            self.assertEqual(pieces(item, "PERSON"), [item])
+        for typ in ("PERSON", "ORG", "OTHER"):
+            self.assertEqual(pieces("DB_USER=app_user", typ), ["app_user"])
+            self.assertEqual(pieces("Username: new_client", typ), ["new_client"])
+
+    def test_half_a_name_is_not_let_go(self):
+        for name in ("An Nguyen", "My Nguyen", "Do Nguyen", "Key Nguyen", "In Kim"):
+            self.assertEqual(pieces(name), [name])
+            self.assertEqual(pieces(f"Contact: {name}"), [name])
+            self.assertEqual(pieces(f"{name} is the owner"), [name])
+        self.assertEqual(pieces("Contact Field Smith"), ["Contact Field Smith"[8:]])
+
+    def test_a_password_made_of_ordinary_words(self):
+        for item in ("Password: invoice", "password=database", "the password is contact", "DB_PASSWORD=new_client",
+                     "Owner: the password was follow the line"):
+            for typ in ("PERSON", "ORG", "OTHER"):
+                self.assertTrue(pieces(item, typ)[-1].endswith(re.split(r"[:=] ?| is | was ", item)[-1]), (item, typ))
+        env = "DB_USER=kiosk_reader\nDB_PASSWORD=plain_word"  # listed as one: the names stay readable
+        self.assertEqual(pieces(env, "OTHER"), ["kiosk_reader", "plain_word"])
+
+    def test_an_ordinary_word_is_not_masked_everywhere(self):
+        """A masked piece is masked in every session, and under another identity it is a crossing."""
+        for word in ("Button", "GitHub", "Monday", "Save Button"):
+            item = f"Fix the {word} for Zelda"
+            for p in pieces(item):
+                self.assertNotEqual(p, word)
+        self.assertEqual(pieces("Meet Zelda Quimby on Monday"), ["Meet Zelda Quimby"])
+        self.assertEqual(pieces("Owner: Friday"), ["Owner: Friday"])
+        item = "Fix the Button for Zelda Quimby on Monday"
+        eng = make_engine(Path(tempfile.mkdtemp()), StubModel([{"text": item, "type": "PERSON"}]))
+        def ask(identity, text):
+            body = {"tools": [{"name": "Read"}], "messages": [{"role": "user", "content": text}]}
+            hits = eng.check_cross(eng.filter_request(body, {"x-airlock-identity": identity}), record=True)
+            return body["messages"][0]["content"], hits
+        self.assertNotIn("Zelda", ask("work", item)[0])
+        eng.lm = None
+        self.assertEqual(ask("personal", "Make the Button blue by Monday"), ("Make the Button blue by Monday", []))
 
     def test_confidential_sentences_stay_whole(self):
+        for item in ["We are closing the office", "We will replace the whole support team next month"]:
+            for typ in ("PERSON", "ORG", "OTHER"):  # a small model gets the type wrong
+                self.assertEqual(pieces(item, typ), [item])
         for item in ["we are closing the Boston office", "we are closing the office", "the client is unhappy with us",
                      "account number 4471-220", "the project is over budget"]:
             self.assertEqual(pieces(item, "OTHER"), [item])
@@ -149,7 +195,7 @@ class OnlyListedWordsAreShown(unittest.TestCase):
                 parts.insert(rnd.randint(0, len(parts)), v)
             item = " ".join(parts).replace("= ", "=").strip()
             for typ in ("PERSON", "ORG", "ADDRESS", "OTHER"):
-                spans = narrow.narrow(item, typ, detect._CONTACT)
+                spans = narrow.narrow(item, typ, detect._CONTACT, detect._STOP)
                 shown = list(item)
                 for a, b in spans:
                     shown[a:b] = " " * (b - a)

@@ -38,6 +38,21 @@ _ORG_JOINERS = frozenset({"of", "the", "and", "for", "in", "at", "on", "to"})
 # ordinary after "who", "it" and the like ("the person who will sign"), names anywhere else ("ask will")
 _ALSO_NAMES = frozenset({"will", "may", "mark", "grant", "bill", "grace", "hope", "chase", "rose", "joy", "faith",
                          "dawn", "art", "june", "april", "august"})
+# may be cut off the front of a name ("Contact Dana Whitfield"). Not "An", "My", "Do" or "Key": in "An Nguyen"
+# that is half of the name
+_LEAD_IN = (FIELD - {"date", "host"}) | frozenset({"the", "this", "that", "for", "to", "from", "with", "and", "add",
+                                                   "put", "write", "use", "please", "give", "include", "keep"})
+_SURNAMES = frozenset({"field", "key", "line", "word", "host"})  # with a capital and by itself: maybe somebody's
+# a capitalised word before one of these is who the sentence is about: "Do is the owner", "On and Dana"
+_AFTER_NAME = frozenset({"is", "was", "are", "were", "has", "had", "does", "did", "and", "or", "can", "could",
+                         "should", "would", "must"})
+_DAYS = frozenset("""monday tuesday wednesday thursday friday saturday sunday january february july september october
+    november december""".split())
+# a capitalised ordinary word before one of these is a verb ("Update the file for Dana"), not a name
+_AFTER_VERB = frozenset({"the", "a", "an", "this", "that", "these", "your", "our", "my", "his", "her", "their"})
+_BEFORE_DAY = frozenset({"on", "by", "until", "before", "after", "this", "next", "last", "every", "since", "from", "in"})
+# what follows is a secret even when it is an ordinary word ("password: invoice")
+_SAYS_SECRET = re.compile(r"(?i)(?:password|passwd|passphrase|passcode|pwd|secret|token)\w*[\"'`*]*\s*(?:[:=]|(?:is|was)\b)")
 _BEFORE_WILL = frozenset({"who", "which", "that", "it", "this", "there", "they", "we", "you", "i"})
 
 
@@ -78,14 +93,17 @@ def _common(word: str) -> bool:
 def _is_label(label: str) -> bool:
     """"Owner", "DB_USER", "invoice number". Not "Dana", nor "Acme contact"."""
     words = [p for t in _TOKEN.findall(label) for p in _CAMEL.findall(t)]
+    if len(words) == 1 and words[0].istitle() and words[0].lower() in _SURNAMES:
+        return False
     return all(_tight(w) or _common(w) and _tight(words[-1]) for w in words)
 
 
 class _Chunk:
     """Characters without a space between them, less the punctuation around them."""
 
-    def __init__(self, start: int, end: int, text: str):
+    def __init__(self, start: int, end: int, text: str, handle: bool = False):
         self.start, self.end, self.text = start, end, text
+        self.handle = handle  # @target is somebody's account
         self.words = _TOKEN.findall(text)
         self.capital = any(c.isupper() for c in text)
 
@@ -96,6 +114,9 @@ def _ordinary(chunks: list[_Chunk], breaks: list[bool], typ: str) -> list[bool]:
     i = 0
     while i < len(chunks):
         c = chunks[i]
+        if c.handle:
+            i += 1
+            continue
         if len(c.words) > 1:  # README.md and follow-up, but kiosk_reader is somebody's login
             out[i] = all(_tight(w) or "_" not in c.text and _common(w) for w in c.words)
             i += 1
@@ -114,39 +135,48 @@ def _ordinary(chunks: list[_Chunk], breaks: list[bool], typ: str) -> list[bool]:
             j += 1
         run = chunks[i:j]
         if all(_tight(x.text) for x in run):
-            first = (i == 0 or breaks[i]) and j < len(chunks)  # "Add the owner"; not a lone "Line"
-            shown = run[0].text.lower() in FIELD or first if len(run) == 1 else run[-1].text.lower() in _HEADING
+            w = c.text.lower()
+            # "Add the owner"; not a lone "Line"
+            first = (i == 0 or breaks[i]) and j < len(chunks) and not breaks[j] and chunks[j].text not in _AFTER_NAME
+            shown = w not in _SURNAMES and (w in FIELD or first) if len(run) == 1 else run[-1].text.lower() in _HEADING
             out[i:j] = [shown] * len(run)
+        elif len(run) == 1 and c.text.lower() in _DAYS:  # "on Monday"
+            out[i] = i > 0 and not breaks[i] and out[i - 1] and chunks[i - 1].text.lower() in _BEFORE_DAY
+        elif len(run) == 1 and (i == 0 or breaks[i]) and j < len(chunks) and not breaks[j] \
+                and chunks[j].text in _AFTER_VERB:
+            out[i] = _common(c.text.lower())
         elif typ == "PERSON":
             k = i
-            while _tight(chunks[k].text):
+            while chunks[k].text.lower() in _LEAD_IN:
                 out[k] = True
                 k += 1
         i = j
     return out
 
 
-def _body(item: str, a: int, b: int, typ: str, labelled: bool) -> list[tuple[int, int]]:
-    """The private parts of item[a:b], which has no label in front any more."""
+def _body(item: str, a: int, b: int, typ: str, op: str, strict: bool) -> list[tuple[int, int]]:
+    """The private parts of item[a:b], which has no label in front any more. op: ":" or "=" if it had one."""
     chunks = []
     for m in re.finditer(r"\S+", item[a:b]):
         toks = list(_TOKEN.finditer(m.group(0)))
         if toks:
             s = a + m.start()
-            chunks.append(_Chunk(s + toks[0].start(), s + toks[-1].end(), item[s + toks[0].start():s + toks[-1].end()]))
+            chunks.append(_Chunk(s + toks[0].start(), s + toks[-1].end(), item[s + toks[0].start():s + toks[-1].end()],
+                                 "@" in m.group(0)[:toks[0].start()]))
     if not chunks:
         return []
     whole = [(chunks[0].start, chunks[-1].end)]
     breaks = [i > 0 and bool(_BREAK.search(item[chunks[i - 1].end:chunks[i].start])) for i in range(len(chunks))]
-    if typ not in ("PERSON", "ORG"):
+    if strict or typ not in ("PERSON", "ORG"):
         # "anything else confidential" can be a plain sentence, so only a text that names a detail
-        # without giving one is let go
-        # without giving one is let go. After a label it may use other ordinary words if it asks for
-        # two details: "Owner: followed by the name and email of the kiosk contact"
-        asks = labelled and sum(c.text in _HEADING for c in chunks) >= 2
+        # without giving one is let go. It may use other ordinary words if it asks for two details:
+        # "Owner: followed by the name and email of the kiosk contact"
+        if op == "=" or op and len(chunks) == 1 and chunks[0].text.lower() not in FIELD:
+            return whole  # DB_USER=app_user, "Username: new_client": a value, whatever it is made of
+        asks = (op or typ in ("PERSON", "ORG")) and sum(c.text in _HEADING for c in chunks) >= 2
         shown = _ordinary(chunks, breaks, typ)
         return [] if all(o and (asks or all(map(_tight, c.words))) for o, c in zip(shown, chunks)) else whole
-    if not labelled and not any(_tight(w) for c in chunks for w in c.words):
+    if not op and not any(_tight(w) for c in chunks for w in c.words):
         return whole  # a name, not a sentence
     shown = _ordinary(chunks, breaks, typ)
     if typ == "ORG":  # Bank of America, Department of the Interior
@@ -174,44 +204,69 @@ def _body(item: str, a: int, b: int, typ: str, labelled: bool) -> list[tuple[int
     return parts
 
 
-def _usable(piece: str) -> bool:
-    """Can this be masked by itself? It is then also masked wherever else it occurs."""
+def _usable(piece: str, public: frozenset[str]) -> bool:
+    """Can this be masked by itself? It is then also masked wherever else it occurs, in every session,
+    and seeing it under another identity counts as a crossing. So not "Button", "Target" or "GitHub"."""
     if len(piece) < 3 or not any(c.isalnum() for c in piece):
         return False
     if piece.isdigit():
         return len(piece) >= 6  # a port or a count stands in a hundred other places
-    return not (piece.isalpha() and piece.islower() and (_tight(piece) or _common(piece) or piece in _ALSO_NAMES))
+    words = piece.split()
+    if len(words) == 1 and piece.isalpha() and piece.lower() in _ALSO_NAMES:
+        return not piece.islower()
+    return not all(w.isalpha() and (_tight(w) or _common(w.lower()) or w.lower() in _DAYS or w.lower() in public)
+                   for w in words)
 
 
-def narrow(item: str, typ: str, contact: tuple[re.Pattern, ...] = ()) -> list[tuple[int, int]]:
-    """(start, end) of what to mask in `item`: [(0, len(item))] for all of it, [] for nothing.
-
-    `contact`: patterns of emails and phone numbers, which get a placeholder of their own."""
-    whole = [(0, len(item))]
-    if "[[" in item:
-        return whole
+def _parts(item: str, typ: str, contact: tuple[re.Pattern, ...], strict: bool) -> list[tuple[int, int]]:
     parts: list[tuple[int, int]] = []
     for line in re.finditer(r"[^\r\n]+", item):
         a, b = line.span()
-        labelled, kind = False, typ
+        op, kind, secret, name = "", typ, None, None
         while m := _LABEL.match(item, a, b):
             if _is_label(m["label"]):
                 pass
             elif m["op"] == "=" and " " not in m["label"]:
                 parts.append(m.span("label"))  # ACME_USER=reader: the name can be private too
             else:
+                name = m.end()  # "Codename: project light": the label isn't known, but a value follows it
                 break
-            a, labelled = m.end(), True
-            if m["op"] == "=":  # a setting's value is a value, also when it is made of ordinary words
+            secret = secret or _SAYS_SECRET.search(item, a, m.end())
+            a, op = m.end(), m["op"]
+            if op == "=":  # a setting's value is a value, also when it is made of ordinary words
                 kind = "OTHER"
+        secret = secret or _SAYS_SECRET.search(item, a, b)
+        if secret:  # the rest of the line, in one piece
+            v = re.search(r"[^\s\"'`,](?:.*[^\s\"'`,])?", item[max(a, secret.end()):b])
+            if v:
+                at = max(a, secret.end())
+                parts.append((at + v.start(), at + v.end()))
+                b = at
         held = sorted(m.span() for p in contact for m in p.finditer(item, a, b))
         for s, e in held:
             if s < a:
                 continue
-            parts += _body(item, a, s, kind, labelled) + [(s, e)]
+            parts += _body(item, a, s, kind, op, strict) + [(s, e)]
             a = e
-        parts += _body(item, a, b, kind, labelled)
-    if not all(_usable(item[s:e]) for s, e in parts):
+        parts += _body(item, a, b, kind, op, strict)
+        if name is not None and not any(e > name for _, e in parts):
+            parts += _body(item, name, b, kind, ":", True)
+    return parts
+
+
+def narrow(item: str, typ: str, contact: tuple[re.Pattern, ...] = (),
+           public: frozenset[str] = frozenset()) -> list[tuple[int, int]]:
+    """(start, end) of what to mask in `item`: [(0, len(item))] for all of it, [] for nothing.
+
+    `contact`: patterns of emails and phone numbers, which get a placeholder of their own.
+    `public`: words that are never private by themselves, in lower case."""
+    whole = [(0, len(item))]
+    if "[[" in item:
+        return whole
+    # The model says somebody is named here. If all of it is ordinary words, the name may be one of them
+    # ("Client: target") or the type may be wrong ("We are closing the office"): the strict rule decides.
+    parts = _parts(item, typ, contact, False) or _parts(item, typ, contact, True)
+    if not all(_usable(item[s:e], public) for s, e in parts):
         return whole
     if len(parts) == 1 and not _TOKEN.search(item[:parts[0][0]] + " " + item[parts[0][1]:]):
         return whole  # only punctuation around it
