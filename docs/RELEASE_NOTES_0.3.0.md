@@ -83,6 +83,8 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   through. `airlock doctor` finds the settings to change.
 - With `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` set, Claude Code sent its requests to that web proxy before airlock had
   masked them, unless `NO_PROXY` listed this computer. `airlock run` now adds it.
+- What Claude Code adds to a request in auto mode (your folders, git remotes and permission rules) is masked
+  too, and a name that is recognised late in a request is masked where it stood earlier in it.
 - A session is never filtered under another session's settings. Before, one that landed on a port
   where another session ran in monitor mode had its requests sent unchanged. (Your own `airlock serve`
   still takes any session, and `airlock run` says so when the settings differ.)

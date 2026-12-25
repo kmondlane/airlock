@@ -7,6 +7,7 @@ API-neutral, so an OpenAI-format adapter only needs its own walker.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import sys
@@ -148,6 +149,21 @@ _SCHEMA_FIXED = {"type", "required", "pattern", "format", "dependentRequired", "
 _SCHEMA_BY_NAME = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
 _SCHEMA_VALUES = {"enum", "const", "default", "examples", "example", "input_examples"}
 
+# Fields of a request that hold no text of yours, only modes, ids and names the API has to recognise: a table can teach
+# airlock the "name" `all`, and `"keep": "[[PERSON_1]]"` is no mode. mcp_servers holds the address and key the API
+# itself connects with (Claude Code doesn't send it). Every other field is checked, also one a later Claude Code adds.
+_FIXED_FIELDS = {"model", "metadata", "thinking", "cache_control", "tool_choice", "container", "mcp_servers",
+                 "service_tier", "speed", "inference_geo", "betas", "anthropic_beta", "anthropic_version"}
+# the same inside those other fields, when they hold a single word or a list of them
+_FIXED_KEYS = {"type", "id", "typed", "model", "permission_mode", "platform", "visibility"}
+_SAFEGUARDS_KEYS = _FIXED_KEYS | {"source", "author", "unknown", "frame_env", "watch_rail"}
+_WORD = re.compile(r"[\w.:\[\]-]+\Z")
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.I)  # its digits can look like a card number
+_PLAIN_KEY = re.compile(r"[\w-]+\Z")
+_TOOL = re.compile(r"\w+(?=\(|\Z)")  # Bash(git:*), or the name alone
+_MCP_TOOL = re.compile(r"mcp__[\w-]+")
+_MAX_PASSES = 20  # how often a request is checked again for what the last check found
+
 
 def _harness_blocks(text: str) -> list[tuple[int, int]]:
     """Claude Code's own blocks in a message. What you typed after a slash command isn't one."""
@@ -258,6 +274,8 @@ class Ctx:
     side_call: bool = False
     common_texts: list = field(default_factory=list)
     pending_shingles: set = field(default_factory=set)
+    done: dict[tuple, str] = field(default_factory=dict)  # each text checked so far, and how it goes out
+    late: dict[str, tuple] = field(default_factory=dict)    # recognised only after some of the request was checked
     refused: dict[str, str] = field(default_factory=dict)  # id of a call airlock refused -> its result for the model
 
 
@@ -415,8 +433,12 @@ class Engine:
             for_model = "" if part is system_part else "".join(keep) + text[pos:]
         else:  # your part of it too: CLAUDE.md, rules, memory, commits
             for_model = part(text) if part else text
+        key = (text, for_model, ctx.in_system, tool_result)
+        if key in ctx.done and not detect.literal_spans(text, ctx.late):
+            return ctx.done[key]
         spans = self.spans(text, for_model, ctx)
         if not spans:
+            ctx.done[key] = text
             return text
         out, pos = [], 0
         for s in spans:
@@ -429,14 +451,15 @@ class Engine:
                 if f is not s:
                     typ = self.known.setdefault(f.value, f.type)
                 owner = f.owner or (self.static.get(f.value, (None, None, None))[2])
-                key = f.value.lower()
-                if key not in ctx.findings or (owner and not ctx.findings[key].owner):
-                    prev_cross = ctx.findings[key].cross if key in ctx.findings else False
-                    ctx.findings[key] = Finding(f.value, typ, f.source, owner, prev_cross)
+                low = f.value.lower()
+                if low not in ctx.findings or (owner and not ctx.findings[low].owner):
+                    prev_cross = ctx.findings[low].cross if low in ctx.findings else False
+                    ctx.findings[low] = Finding(f.value, typ, f.source, owner, prev_cross)
                 if not ctx.in_system and not any(a <= f.start and f.end <= b for a, b in harness):
-                    ctx.findings[key].cross = True
+                    ctx.findings[low].cross = True
         out.append(text[pos:])
-        return "".join(out)
+        ctx.done[key] = "".join(out)
+        return ctx.done[key]
 
     def rehydrate(self, text: str, vault: Vault, allow_secrets: bool = True, allow_any: bool = True,
                   json_escape: bool = False, before: str | None = None,
@@ -591,6 +614,76 @@ class Engine:
             self._report_name(name)
         return out
 
+    def _field_in(self, obj, ctx: Ctx, tools: str = "", fixed=_FIXED_KEYS, modes: bool = False):
+        """Mask a field other than the prompt, the chat and the tools.
+
+        In auto mode Claude Code adds `safeguards`: your folders, git remotes and permission rules, for the API's
+        own check of each command. The same placeholders as in the chat, so that check still sees one folder.
+        tools: the names of this request's tools. They leave as they are, so a rule about one must name it too.
+        fixed: keys whose value is a mode or an id. modes: every single word in this field is one."""
+        if isinstance(obj, str):
+            if obj in ("true", "false") or modes and self._is_word(obj):
+                return obj
+            out, pos = [], 0
+            if (m := _TOOL.match(obj)) and f"\n{m.group(0)}\n" in tools:
+                out, pos = [m.group(0)], m.end()
+            named = [m for m in _MCP_TOOL.finditer(obj, pos) if f"\nmcp__{m.group(0).split('__')[1]}__" in tools]
+            private = detect.rule_spans(obj) if named else []
+            for m in named:
+                if not any(s.start < m.end() and m.start() < s.end for s in private):
+                    out += [self.redact(obj[pos:m.start()], ctx), m.group(0)]
+                    pos = m.end()
+            return "".join(out) + self.redact(obj[pos:], ctx)
+        if isinstance(obj, list):
+            return [self._field_in(x, ctx, tools, fixed, modes) for x in obj]
+        if not isinstance(obj, dict):
+            return obj
+        out = {}
+        for k, v in obj.items():
+            name = k
+            if not _PLAIN_KEY.match(k) or detect.rule_spans(k):  # a folder, an address or a key
+                name = self._field_in(k, ctx, tools)
+                while name in out:  # two of them can look the same once masked
+                    name += "_"
+            else:  # a field's own name, or the name of an MCP server
+                self._report_name(k)
+            if k in fixed and all(self._is_word(x) for x in (v if isinstance(v, list) else [v])):
+                out[name] = v
+            else:
+                out[name] = self._field_in(v, ctx, tools, fixed, modes and k != "instructions")
+        return out
+
+    @staticmethod
+    def _is_word(x) -> bool:
+        """A single word, as modes and ids are, and not a key or a token."""
+        return isinstance(x, str) and bool(_WORD.match(x)) and bool(_UUID.match(x) or not detect.rule_spans(x))
+
+    def _form_in(self, form, ctx: Ctx):
+        """The form an answer must have: a schema, like a tool's."""
+        if not isinstance(form, dict):
+            return self._field_in(form, ctx, modes=True)
+        out = self._field_in({k: v for k, v in form.items() if k != "schema"}, ctx, modes=True)
+        if "schema" in form:
+            out["schema"] = self._tool_in({"input_schema": form["schema"]}, ctx)["input_schema"]
+        return out
+
+    def _fields_in(self, body: dict, ctx: Ctx) -> None:
+        tools = "".join(f"\n{t['name']}" for t in body.get("tools") or [] if isinstance(t, dict)
+                        and isinstance(t.get("name"), str)) + "\n"
+        for k, v in body.items():
+            if k in _FIXED_FIELDS or k in ("system", "messages", "tools"):
+                continue
+            if k == "output_config" and isinstance(v, dict):
+                body[k] = self._field_in({x: y for x, y in v.items() if x != "format"}, ctx, modes=True)
+                if "format" in v:
+                    body[k]["format"] = self._form_in(v["format"], ctx)
+            elif k == "output_format":
+                body[k] = self._form_in(v, ctx)
+            elif k == "context_management":  # modes, and what a summary should keep
+                body[k] = self._field_in(v, ctx, tools, modes=True)
+            else:
+                body[k] = self._field_in(v, ctx, tools, _SAFEGUARDS_KEYS if k == "safeguards" else _FIXED_KEYS)
+
     def _report_name(self, name: str) -> None:
         """A masked name would break the tool, so say that a private one goes out as it is."""
         plain = re.sub(r"[-_.]+", " ", name)
@@ -615,6 +708,9 @@ class Engine:
         for msg in body.get("messages", []):  # before any number is given out
             self._walk(msg.get("content"), lambda s: vault.note_foreign(s, msg.get("role") != "assistant"))
         self._walk([body.get("system"), body.get("tools")], lambda s: vault.note_foreign(s, True))
+        # the other fields only repeat what stands elsewhere, so they don't say who wrote a placeholder
+        vault.note_foreign(json.dumps([v for k, v in body.items() if k not in _FIXED_FIELDS
+                                       and k not in ("system", "tools", "messages")]), False)
         try:
             return self._filter_request(body, ctx)
         except Blocked as b:
@@ -622,32 +718,64 @@ class Engine:
             raise
 
     def _filter_request(self, body: dict, ctx: Ctx) -> Ctx:
+        for k, kinds in (("system", (str, list)), ("tools", list)):
+            if body.get(k) and not isinstance(body[k], kinds):
+                raise Blocked(f"the request's `{k}` has a form airlock can't check. Nothing was sent", ctx)
+        # side calls (titles, summaries) have no tools and wrap the chat in harness
+        # instructions: they are checked like any call, but their text is never
+        # remembered, so harness boilerplate can't look like shared context later
+        ctx.side_call = not body.get("tools")
+        as_it_came, seen = copy.deepcopy(body), set(self.known.copy())
+        self._mask(body, ctx)
+        # A name can be recognised late, in a table after the note that mentions it. The next request would mask it
+        # in both places, but this one would send the first. So start over until nothing new turns up: only texts
+        # that hold a late value are checked again.
+        passes = 1
+        while new := {v: (t, "vault", None) for v, t in self.known.copy().items() if v not in seen}:
+            seen.update(new)
+            # other sessions add to the known values all the time: only those that stand in this request matter
+            here = {s.value for text in {key[0] for key in ctx.done} for s in detect.literal_spans(text, new)}
+            late = {v: new[v] for v in new if v in here}
+            if not late:
+                break
+            passes += 1
+            if passes > _MAX_PASSES:  # text made to do this: each find leads to the next
+                raise Blocked("this request kept turning up new private values each time it was checked. "
+                              "Nothing was sent. A file or page in the chat may be made to do that", ctx)
+            ctx.late = late
+            ctx.texts_for_shingles, ctx.common_texts, ctx.images_dropped = [], [], 0
+            body.clear()
+            body.update(copy.deepcopy(as_it_came))
+            self._mask(body, ctx)
+        if self.cfg.raw.get("placeholder_note", True):
+            # without this Claude says "the names are masked" and the user then reads that
+            # sentence with the real names put back in. Fixed text, so the prompt cache holds.
+            system = body.get("system")
+            if isinstance(system, list):
+                system.append({"type": "text", "text": PLACEHOLDER_NOTE})
+            else:
+                body["system"] = f"{system}\n\n{PLACEHOLDER_NOTE}" if system else PLACEHOLDER_NOTE
+        return ctx
+
+    def _mask(self, body: dict, ctx: Ctx) -> None:
         system = body.get("system")
         ctx.in_system = True
         # first, so their placeholders have the same numbers in every session and the prompt cache holds.
         # Rules and known values only: the local model would need minutes for them.
         if isinstance(body.get("tools"), list):
-            body["tools"] = [self._tool_in(t, ctx) if isinstance(t, dict) else t for t in body["tools"]]
+            body["tools"] = [self._tool_in(t, ctx) if isinstance(t, dict) else self._field_in(t, ctx)
+                             for t in body["tools"]]
         if isinstance(system, str):
             ctx.common_texts.append(system)
             body["system"] = self.redact(system, ctx, use_llm=True, part=system_part)
         elif isinstance(system, list):
-            for b in system:
-                if isinstance(b, dict) and b.get("type") == "text":
-                    ctx.common_texts.append(b.get("text", ""))
-                    b["text"] = self.redact(b.get("text", ""), ctx, use_llm=True, part=system_part)
+            for i, b in enumerate(system):
+                if not isinstance(b, dict):
+                    system[i] = self._field_in(b, ctx)
+                elif isinstance(b.get("text"), str):
+                    ctx.common_texts.append(b["text"])
+                    b["text"] = self.redact(b["text"], ctx, use_llm=True, part=system_part)
         ctx.in_system = False
-        if self.cfg.raw.get("placeholder_note", True):
-            # without this Claude says "the names are masked" and the user then reads that
-            # sentence with the real names put back in. Fixed text, so the prompt cache holds.
-            if isinstance(system, list):
-                system.append({"type": "text", "text": PLACEHOLDER_NOTE})
-            else:
-                body["system"] = f"{body['system']}\n\n{PLACEHOLDER_NOTE}" if system else PLACEHOLDER_NOTE
-        # side calls (titles, summaries) have no tools and wrap the chat in harness
-        # instructions: they are checked like any call, but their text is never
-        # remembered, so harness boilerplate can't look like shared context later
-        ctx.side_call = not body.get("tools")
         for msg in body.get("messages", []):
             role = msg.get("role", "user")
             c = msg.get("content")
@@ -664,8 +792,10 @@ class Engine:
                 if role == "assistant":  # airlock's own words to the user: the model never wrote them
                     c = [b for b in c if not is_notice(b)] or c
                 msg["content"] = [self._block_in(b, ctx, role) for b in c if isinstance(b, dict)]
+        # last, so the chat's placeholders keep the numbers they have without these fields
+        ctx.in_system = True
+        self._fields_in(body, ctx)
         ctx.in_system = False
-        return ctx
 
     # ------------------------------------------------------------- cross-identity
     def check_cross(self, ctx: Ctx, via: str = "claude-code", record: bool = False) -> list[dict]:

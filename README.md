@@ -254,6 +254,7 @@ never sent, not even masked.
 - `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.
 - `python3 tests/test_coverage.py`: project instructions, nested `.env` files, token counts, the audit log.
 - `python3 tests/test_tools.py`: tool definitions are masked and the tools still work.
+- `python3 tests/test_whole_request.py`: fields outside the chat are masked too, and a name wherever it stands in it.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -271,8 +272,13 @@ Does not protect against:
 - **Text only the rules check**: skill and agent descriptions, `--append-system-prompt` and output styles
   can't be told apart from Claude Code's own prompt, so the local model skips them, and it would
   need minutes for tool definitions (MCP servers' included). Put names that appear there in the denylist.
+- **Parts Claude Code doesn't normally send**: search results and MCP calls that the API makes itself, and the names of
+  the fields in a tool call (`{"Dana Roe": 1}`), aren't masked.
 - **Names of tools and their fields** can't be masked without breaking the tool. The proxy warns when one
   contains a denylist term or a known secret: rename that MCP server or turn it off.
+- **Auto mode's own check.** Anthropic asks proxies to pass the field for it (`safeguards`) unchanged. airlock changes it
+  only where it holds a private value, and puts the same placeholder there as in the chat. This hasn't been tried
+  against the live API yet. If the API doesn't take it, Claude Code uses its own check or asks you.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).

@@ -115,6 +115,13 @@ through unchanged.
 - **Messages.** Text, tool results and tool-call inputs are masked. Images and PDFs are
   replaced with a note unless `allow_images` is on. Thinking blocks are left as they are:
   the API signs them, and the model only ever saw masked text.
+- **Every other field** (`_fields_in`): modes, ids and names the API must recognise stay as they are (`_FIXED_FIELDS`,
+  and `_FIXED_KEYS` inside the others), and so do the names of this request's tools. The rest is masked.
+  In auto mode Claude Code adds `safeguards`, with your folders, git remotes and permission rules, for the API's
+  own check of each command.
+- **A second look.** A value recognised late in the request also stood in texts that were already checked. The
+  request is then masked again from the original, but only the texts that hold such a value are checked again. After 20 rounds that
+  each found something new in it, the request is refused.
 - **A fixed note** is added to the system prompt so the model doesn't tell you "the names
   are masked" in a sentence you will read with the names put back.
 
