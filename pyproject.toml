@@ -29,7 +29,7 @@ packages = ["airlock"]
 py-modules = ["airlock_start"]
 
 [tool.setuptools.package-data]
-airlock = ["data/*.txt", "common/*.txt"]
+airlock = ["data/*.txt", "data/*.json", "common/*.txt"]
 
 [tool.setuptools.dynamic]
 version = {attr = "airlock.__version__"}

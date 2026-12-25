@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import keys
 from .narrow import narrow, ordinary
 
 # Types whose real value must never be put back into a tool call the remote
@@ -257,6 +258,14 @@ def rule_spans(text: str) -> list[Span]:
             if name in ("url-password", "url-token"):
                 logins.add(end)
             out.append(Span(start, end, typ, value, name))
+    lower = text.lower()
+    for rule in keys.RULES:  # the formats of many more services
+        if any(k in lower for k in rule.keywords):
+            for start, end in rule.find(text):
+                value = text[start:end]
+                if _entropy(value) > rule.entropy and not _NOT_SECRET_VALUES.match(value) \
+                        and not any(start < he and hs < end for hs, he in held):
+                    out.append(Span(start, end, rule.type, value, rule.id))
     for m in re.finditer(_PEM_END, text):  # the rest of a key whose BEGIN line isn't in this text
         lo = max(0, m.start() - 16000)
         tail = _PEM_TAIL.search(text[lo:m.start()])
