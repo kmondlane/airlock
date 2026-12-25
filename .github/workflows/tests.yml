@@ -75,6 +75,30 @@ jobs:
           set +e; "$BIN/airlock" doctor --json > doctor.json; set -e
           "$BIN/python" -c "import json; r = json.load(open('doctor.json')); assert r['checks'][0]['message'].startswith('airlock')"
 
+      - name: The README's steps to install, run without a model, stop and remove
+        shell: bash
+        run: |
+          SECONDS=0
+          pipx install --quiet .
+          export PATH="$(pipx environment --value PIPX_BIN_DIR):$PATH"
+          airlock doctor --rules-only
+          airlock run --rules-only -- python -c "import os; print(os.environ['ANTHROPIC_BASE_URL'])" 2> said.txt
+          cat said.txt; grep -q "RULES ONLY" said.txt
+          echo "protected without a model after $SECONDS s"
+          for i in $(seq 20); do sleep 1; airlock doctor --rules-only | grep "proxy not running" && break; done
+          airlock doctor --rules-only | grep -q "proxy not running"  # it stopped by itself
+          pipx uninstall airlock
+          if command -v airlock; then exit 1; fi
+      - name: The README's step to delete what airlock kept
+        if: runner.os != 'Windows'
+        run: rm -r ~/.airlock && test ! -e ~/.airlock
+      - name: The README's step to delete what airlock kept (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force $HOME\.airlock
+          if (Test-Path $HOME\.airlock) { exit 1 }
+
   dashboard:
     runs-on: ubuntu-latest
     defaults:

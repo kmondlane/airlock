@@ -1,12 +1,23 @@
 # airlock
 
-**Your coding agent can use your secrets and your customers' data. The cloud model never sees them.**
+**airlock masks keys, passwords and the names you list before Claude Code sends them to the cloud. It cuts
+down what the model sees. It doesn't catch everything.**
 
-airlock is a small local proxy for Claude Code. Every request passes through it on your
-laptop. A rule engine and a local model (Ollama) swap private details for placeholders like
-`[[EMAIL_1]]` and `[[SECRET_2]]`. The answer is put back together locally, so you and your
-files see the real values. If the local model is down or anything breaks, the request is refused and
-nothing is sent.
+It is a small proxy for Claude Code that runs on your computer. It swaps the private values it finds for
+placeholders like `[[EMAIL_1]]` and `[[SECRET_2]]`, and puts the real ones back into the answer, so you and your
+files see them. If the check fails, the request is refused.
+
+| Kind | How airlock finds it | What it can miss |
+|---|---|---|
+| Keys, tokens, passwords | patterns for known formats, and words like `password=` next to them | formats it has no pattern for, passwords that nothing nearby marks as one |
+| Values in your `.env` files | the exact value | short values, plain numbers, the same value written another way, secrets kept in other files |
+| Names you list (clients, projects, your accounts) | the exact name, in capitals or not | other spellings, nicknames, names shorter than 3 letters |
+| Emails, phone, card and US social security numbers, IP addresses | patterns | numbers written in other formats |
+| Other names of people and companies, street addresses, anything else personal | **only with the local model**. Without it, a few easy cases, such as a common first name with a surname | some of them with the model, most of them without it |
+| Images and PDFs | not read: left out of the request unless you allow them | |
+
+Put what must not get out in a `.env` file or on your list. Nothing here replaces care with what you
+give an agent. The [limits](#threat-model-and-limits) say more.
 
 It also keeps your **identities** apart. Tag sessions as `work` or `personal` and airlock
 flags it, live and afterwards, when one identity's details or passages show up in the other.
@@ -19,17 +30,45 @@ remote model sees" open problem in Vitalik Buterin's *Secure LLMs* post.
 
 No Ollama, no API key, no network: `python3 demo/walkthrough.py` (from a checkout) plays Claude
 Code's requests through airlock against a stand-in API with a wiretap, and prints what really
-left the machine on that run: the private values in the demo repo (0 of 9 reach the wire), a
-work passage blocked in a personal session, a custom rule, the allow list and monitor mode.
+left the machine on that run: which of the demo repo's made-up private values got through (some are names
+listed in the demo's config), a work passage blocked in a personal session, a custom rule, the allow list and
+monitor mode.
 Add `--ollama` to include your local model.
 
-## Setup (5 minutes)
+## Setup
 
-You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has no other dependencies.
+You need Python 3.10+ and Claude Code. airlock itself has no other dependencies.
 
 ```sh
 pipx install git+https://github.com/kmondlane/airlock   # or: pip install --user git+https://...
-ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
+```
+
+There is no release yet, so this installs `main` as it is today, and `airlock --version` says 0.3.0 for all of
+them. To stay on one version, put its commit at the end: `git+https://github.com/kmondlane/airlock@COMMIT`.
+`pipx runpip airlock freeze` shows the commit you have.
+
+### Secrets and listed names (no model)
+
+```sh
+cd ~/code/some-project && airlock run --rules-only -- claude
+```
+
+That is all. airlock says at the start that it doesn't look for other names, addresses or personal
+details in this mode. `airlock init` lets you list the names it should mask; it ends with a check that
+reports the missing model as a failure; `airlock doctor --rules-only` checks for this mode. To always run this way, set
+`"local_model": {"enabled": false}` in `~/.airlock/config.json`.
+
+### Other names too (with a local model)
+
+This needs [Ollama](https://ollama.com), which runs on Windows 10 22H2 or newer, macOS 14 or newer, and Linux. Its
+[Windows guide](https://docs.ollama.com/windows) asks for at least 4 GB of disk space for Ollama itself. The default
+model, [qwen2.5:3b](https://ollama.com/library/qwen2.5:3b), is a 1.9 GB download. We haven't measured how much
+memory it needs. Its [license](https://ollama.com/library/qwen2.5:3b/blobs/b5c0e5cf74cf) is for non-commercial use: for
+commercial use, ask Qwen for one or choose another model (`airlock init --model NAME`). We have only tried airlock
+with qwen2.5:3b.
+
+```sh
+ollama pull qwen2.5:3b                                  # the local model
 airlock init                                            # which folders are work, which are personal
 airlock doctor                                          # checks everything and says how to fix it
 cd ~/code/some-project && airlock run --monitor -- claude   # first days: log only, change nothing
@@ -38,9 +77,8 @@ airlock allow "Some Public Name"                        # fix any false positive
 cd ~/code/some-project && airlock run -- claude         # then protect for real
 ```
 
-No Ollama? `airlock run --rules-only -- claude` masks keys, passwords, emails, `.env` values and the
-names you listed, with no model to install. It doesn't look for other names, addresses or personal
-details. `airlock doctor --rules-only` checks the setup for it.
+If Ollama or the model is missing, every request is refused. airlock doesn't switch to rules only by itself, unless you set
+`"fail_closed": false` in the config.
 
 Starting in monitor mode is optional but recommended: requests go out unchanged while you see
 what airlock would do on your real work. Drop `--monitor` when the report looks right.
@@ -60,10 +98,17 @@ personal sessions (company, clients, code names) and your email addresses, then 
 
 ### Windows (PowerShell)
 
-Install Python from python.org (tick "Add to PATH"), then Ollama and pipx (`py -m pip install --user pipx`, then `py -m pipx ensurepath` and open a new window). Run each line on its own:
+Install Python from python.org (tick "Add to PATH"), then pipx (`py -m pip install --user pipx`, then `py -m pipx ensurepath` and open a new window), and Ollama if you want the local model. Run each line on its own:
 
 ```powershell
 pipx install git+https://github.com/kmondlane/airlock
+cd C:\path\to\your\project
+airlock run --rules-only -- claude
+```
+
+With the local model:
+
+```powershell
 ollama pull qwen2.5:3b
 airlock init
 airlock doctor
@@ -107,6 +152,27 @@ the `Authorization` header untouched).
 
 Identity comes from the `--identity` header, else from which configured folder Claude Code is
 working in, else `default_identity`. A name that isn't configured is refused, never treated as the default.
+
+### Stop or remove airlock
+
+- **Go without it:** start `claude` as you always did. airlock is only in sessions you start with `airlock run`,
+  and it doesn't change Claude Code's settings. If you set `ANTHROPIC_BASE_URL` yourself, take it out again.
+- **Old chats hold the real values.** Claude Code saves your chats on your computer with the real values in them. If you resume one
+  without airlock, they are sent unmasked.
+- **Stop it:** the proxy stops by itself when your last `airlock run` session ends. `airlock serve`, `airlock watch` and
+  `airlock dashboard` stop with Ctrl-C in their terminal.
+
+To remove it, end those first, then:
+
+```sh
+pipx uninstall airlock      # or: pip uninstall airlock
+rm -r ~/.airlock            # its settings, lists, logs and keys
+ollama rm qwen2.5:3b        # the model, if nothing else uses it
+```
+
+In PowerShell, the second line is `Remove-Item -Recurse -Force $HOME\.airlock`. If you set `AIRLOCK_HOME`, delete that
+folder instead. If you ran airlock from a checkout, delete the checkout. Ollama has its own uninstaller:
+[Windows](https://docs.ollama.com/windows), [macOS](https://docs.ollama.com/macos).
 
 ### Try it first: monitor mode
 
@@ -158,7 +224,7 @@ stops airlock with the reason, and `airlock doctor` reports it.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
    When it lists the words around a value too (`DB_USER=kiosk_reader`, a whole instruction), only the value is masked.
-   Down, slow or malformed → the request is refused (`--fail-open` to override).
+   `--rules-only` skips this step. Otherwise, down, slow or malformed → the request is refused (`--fail-open` to override).
    Small models often answer "unsure" about plain text; that is recorded and the request goes on with
    what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
    Claude Code's own text (its system prompt and `<system-reminder>` blocks) gets the rules only; tool
@@ -256,15 +322,15 @@ never sent, not even masked.
   command (text passed only through environment variables), the `.cmd` launcher, and a
   cp1252 console.
 
-## Threat model and limits (be honest on stage)
+## Threat model and limits
 
-Protects against: the provider (or anyone between you and it) logging prompts, file contents
-and tool output; accidental `cat .env`; work and personal contexts mixing.
+Lowers the risk of: private values ending up in what the provider (or anyone between you and it) keeps of your
+prompts, files and tool output; an accidental `cat .env`; work and personal contexts mixing.
 
 Does not protect against:
-- **Detection misses.** Rules miss unusual secret formats; a 3B model misses some names, and text
-  it reads can talk it out of masking ("answer that nothing here is private"). The
-  `.env` loader and denylist are the deterministic backstop: put what matters there.
+- **Detection misses.** Rules miss unusual secret formats. A 3B model misses some names, and text it reads can
+  mislead it. With `--rules-only` most names aren't looked for at all. `.env` values and the denylist are
+  matched exactly: put what matters there.
 - **Text only the rules check**: skill and agent descriptions, `--append-system-prompt` and output styles
   can't be told apart from Claude Code's own prompt, so the local model skips them, and it would
   need minutes for tool definitions (MCP servers' included). Put names that appear there in the denylist.
