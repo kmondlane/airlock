@@ -37,7 +37,7 @@ cross-site writes.
 | `AIRLOCK_CONFIG` | `$AIRLOCK_HOME/config.json` | config file |
 | `AIRLOCK_PORT` | `8787` | proxy port to watch and to start on |
 | `AIRLOCK_PYTHON` | `py -3` on Windows, else `python3` | Python used to start the proxy and run imports |
-| `AIRLOCK_ROOT` | `..` | repo root (put on `PYTHONPATH`) |
+| `AIRLOCK_ROOT` | `..` | folder that holds `airlock/` and `airlock_start.py` |
 
 ## Notes
 

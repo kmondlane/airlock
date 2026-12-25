@@ -382,7 +382,7 @@ class ProjectFolder(Base):
         return out
 
     def test_run_starts_its_proxy_without_the_projects_modules(self):
-        out = self.check(sys.executable, "-I", "-c", cli._ISOLATED, ROOT, "run", "--port", free_port(), "--",
+        out = self.check(*cli._isolated(), "run", "--port", free_port(), "--",
                          sys.executable, "-I", "-c", "print('session')")
         self.assertIn("session", out.stdout)
         log = (self.tmp / "home" / "serve.log").read_text(encoding="utf-8")

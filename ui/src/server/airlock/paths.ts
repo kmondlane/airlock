@@ -27,25 +27,26 @@ export const RUN_LOG_PATH = path.join(HOME, "serve.log");
 /** The airlock repo (holds the `airlock` package). The dashboard lives in <repo>/ui. */
 export const REPO_ROOT = path.resolve(process.env.AIRLOCK_ROOT ?? path.join(process.cwd(), ".."));
 
+/** Starts airlock from REPO_ROOT and nowhere else. */
+const START_PATH = path.join(REPO_ROOT, "airlock_start.py");
+
 export function hasPackage() {
-  return existsSync(path.join(REPO_ROOT, "airlock", "__main__.py"));
+  return existsSync(START_PATH) && existsSync(path.join(REPO_ROOT, "airlock", "__main__.py"));
 }
 
-/** How to start Python: the `py` launcher on Windows, python3 elsewhere. */
-export function python(): { cmd: string; args: string[] } {
-  if (process.env.AIRLOCK_PYTHON) return { cmd: process.env.AIRLOCK_PYTHON, args: [] };
-  if (process.platform === "win32") return { cmd: "py", args: ["-3"] };
-  return { cmd: "python3", args: [] };
+/**
+ * How to start airlock: with the `py` launcher on Windows, python3 elsewhere. -I leaves PYTHONPATH out, so
+ * no file in a folder on it takes the place of airlock's code or Python's own.
+ */
+export function airlock(): { cmd: string; args: string[] } {
+  const start = ["-I", "-X", "utf8", START_PATH];
+  if (process.env.AIRLOCK_PYTHON) return { cmd: process.env.AIRLOCK_PYTHON, args: start };
+  if (process.platform === "win32") return { cmd: "py", args: ["-3", ...start] };
+  return { cmd: "python3", args: start };
 }
 
-export function pythonEnv(): NodeJS.ProcessEnv {
-  const sep = process.platform === "win32" ? ";" : ":";
-  return {
-    ...process.env,
-    AIRLOCK_HOME: HOME,
-    PYTHONPATH: [REPO_ROOT, process.env.PYTHONPATH].filter(Boolean).join(sep),
-    PYTHONUTF8: "1",
-  };
+export function airlockEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, AIRLOCK_HOME: HOME };
 }
 
 /** Extra CLI args so every airlock command sees the same config file the dashboard edits. */

@@ -2,4 +2,4 @@
 # run airlock from a checkout without installing anything
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # -I: never import modules from the current folder, which is whatever project you are in
-exec python3 -I -X utf8 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from airlock.__main__ import main; sys.exit(main())" "$DIR" "$@"
+exec python3 -I -X utf8 "$DIR/airlock_start.py" "$@"

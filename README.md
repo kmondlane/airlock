@@ -241,6 +241,7 @@ never sent, not even masked.
 - `python3 tests/test_access.py`: only sessions started by airlock get through, under a known identity.
 - `python3 tests/test_shared_port.py`: sessions sharing a port keep their proxy whichever closes first,
   are never filtered under another session's settings, and have their own `.env` values masked from the first request.
+- `python3 tests/test_own_code.py`: airlock runs its own code, whatever Python files the project holds.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
 - `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.
@@ -268,6 +269,10 @@ Does not protect against:
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).
+- **A project on your `PYTHONPATH`** (an empty entry there means the current folder). Python can run files from it
+  before airlock starts. airlock leaves that folder out and stops if it sees that something was loaded from it, but a
+  file made to deceive it could hide that. `bin/airlock` doesn't have this limit. Use the `airlock` command, not
+  `python -m airlock`, which runs a package called airlock in the current folder instead.
 - **Programs running as you** can read the token (and your files) and use the proxy.
 - **Traffic that skips the proxy**: other apps, and server-side tools such as web search
   (the query is masked on the way out, but what the server looks up stays on the server).
@@ -287,6 +292,8 @@ Run `airlock doctor` and try both before you demo.
 ## Layout
 
 ```
+airlock_start.py    starts airlock from its own folder, whatever project you are in
+airlock/own_code.py leaves the project out of Python's module search
 airlock/__main__.py the `airlock` command and its subcommands
 airlock/config.py   config file, identities, proxy token
 airlock/detect.py   rules, .env loader, local-model detector

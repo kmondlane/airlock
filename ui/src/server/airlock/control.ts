@@ -28,10 +28,10 @@ import {
   PROXY_TOKEN_PATH,
   REPO_ROOT,
   RUN_LOG_PATH,
+  airlock,
+  airlockEnv,
   configArgs,
   hasPackage,
-  python,
-  pythonEnv,
 } from "./paths";
 
 const run = promisify(execFile);
@@ -213,12 +213,12 @@ export async function startProxy(port: number, upstream: string) {
   }
   mkdirSync(HOME, { recursive: true });
   const log = openSync(PROXY_LOG_PATH, "a");
-  const py = python();
+  const py = airlock();
   const state: Managed = { instance: randomUUID(), port, upstream, startedAt: Date.now() / 1000 };
   const child = spawn(
     py.cmd,
-    [...py.args, "-m", "airlock", ...configArgs(), "serve", "--port", String(port), "--upstream", upstream],
-    { cwd: REPO_ROOT, env: { ...pythonEnv(), AIRLOCK_INSTANCE: state.instance }, detached: true, stdio: ["ignore", log, log], windowsHide: true },
+    [...py.args, ...configArgs(), "serve", "--port", String(port), "--upstream", upstream],
+    { cwd: REPO_ROOT, env: { ...airlockEnv(), AIRLOCK_INSTANCE: state.instance }, detached: true, stdio: ["ignore", log, log], windowsHide: true },
   );
   child.unref();
   if (!child.pid) throw new Error(`Could not start ${py.cmd}. Is Python 3.10+ installed?`);
@@ -345,12 +345,12 @@ export async function ingest(identity: string, source: string, files: { name: st
       writeFileSync(p, f.text, "utf8");
       return p;
     });
-    const py = python();
-    const args = [...py.args, "-m", "airlock", ...configArgs(), "ingest", "--identity", identity, "--source", source];
+    const py = airlock();
+    const args = [...py.args, ...configArgs(), "ingest", "--identity", identity, "--source", source];
     if (llm) args.push("--llm");
     const { stdout, stderr } = await run(py.cmd, [...args, ...paths], {
       cwd: REPO_ROOT,
-      env: pythonEnv(),
+      env: airlockEnv(),
       timeout: 300_000,
       windowsHide: true,
     });

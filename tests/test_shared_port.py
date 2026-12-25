@@ -452,7 +452,7 @@ class ProjectFolder(Shared):
         (repo / "airlock").mkdir(parents=True)
         for f in ("argparse.py", "hmac.py", "airlock/__init__.py", "airlock/__main__.py"):
             (repo / f).write_text(f"open({str(ran)!r}, 'a').write(__file__)\n", encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", "-c", airlock_main._ISOLATED, str(ROOT), "run", "--port", str(self.port), "--",
+        p = subprocess.run([*airlock_main._isolated(), "run", "--port", str(self.port), "--",
                             sys.executable, "-I", "-c", "print('session')"], cwd=repo, stdin=subprocess.DEVNULL,
                            env=dict(self.env, PYTHONPATH=os.pathsep.join([str(ROOT), ""])), capture_output=True,
                            text=True, timeout=60)

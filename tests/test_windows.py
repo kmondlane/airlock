@@ -196,8 +196,8 @@ class Launcher(unittest.TestCase):
         starts = [ln for ln in text.splitlines() if ln.endswith("%*")]
         self.assertEqual(len(starts), 2)
         for ln in starts:  # -I: no module comes from the current folder
-            self.assertRegex(ln, r'^  (py -3|python) -I -X utf8 -c "%AIRLOCK_START%" "%AIRLOCK_ROOT%" %\*$')
-        self.assertIn(f'set "AIRLOCK_START={cli._ISOLATED}"', text)
+            self.assertRegex(ln, r'^  (py -3|python) -I -X utf8 "%AIRLOCK_START%" %\*$')
+        self.assertIn('set "AIRLOCK_START=%~dp0..\\airlock_start.py"', text)
         self.assertIn('set "NoDefaultCurrentDirectoryInExePath=1"', text)
         self.assertIn("exit /b %ERRORLEVEL%", text)
 

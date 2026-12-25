@@ -19,13 +19,14 @@ classifiers = [
 ]
 
 [project.scripts]
-airlock = "airlock.__main__:main"
+airlock = "airlock_start:main"
 
 [project.urls]
 Source = "https://github.com/kmondlane/airlock"
 
 [tool.setuptools]
 packages = ["airlock"]
+py-modules = ["airlock_start"]
 
 [tool.setuptools.package-data]
 airlock = ["data/*.txt", "common/*.txt"]
