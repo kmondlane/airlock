@@ -181,6 +181,13 @@ class KeyFormats(unittest.TestCase):
                      'cloudflare = "[[TOKEN_1]]"', "netlify = " + "0" * 43):
             self.assertEqual([s for s in detect.rule_spans(text) if s.type in ("KEY", "TOKEN")], [], text)
 
+    def test_git_commits_are_not_keys(self):
+        names = "\n".join(k for rule in keys.RULES for k in rule.keywords)
+        commits = [self.some(40, "0123456789abcdef") for _ in range(50)]
+        text = names + "\n" + "\n".join(f"commit {c}\n    {c[:7]} and {c}: a change" for c in commits)
+        sent = self.masked(text)
+        self.assertEqual([c for c in commits if sent.count(c) != 2], [])
+
     def test_go_syntax_becomes_python_syntax(self):
         for go, py in {
                 r"\b(p8e-(?i)[a-z]{3})x": r"\b(p8e-(?i:[a-z]{3}))x", r"(?i)a|b": r"(?i:a)|(?i:b)",
