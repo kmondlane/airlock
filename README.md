@@ -32,8 +32,7 @@ No Ollama, no API key, no network: `python3 demo/walkthrough.py` (from a checkou
 Code's requests through airlock against a stand-in API with a wiretap, and prints what really
 left the machine on that run: which of the demo repo's made-up private values got through (some are names
 listed in the demo's config), a work passage blocked in a personal session, a custom rule, the allow list and
-monitor mode.
-Add `--ollama` to include your local model.
+monitor mode. Add `--ollama` to include your local model.
 
 ## Setup
 
@@ -86,7 +85,7 @@ what airlock would do on your real work. Drop `--monitor` when the report looks 
 `airlock run` starts the proxy if it isn't already running. Sessions on the same port share it, and it
 stops by itself when the last of them has ended, whichever that is. They share it only with the same
 settings: `run` won't start a session on a proxy that another session started in monitor mode, with
-another config or before you changed the config. Give that session a port of its own (`airlock run
+another config or before you changed the config, or when only one of the two is `--rules-only`. Give that session a port of its own (`airlock run
 --port 8797 -- claude`). To keep one proxy running for every session, run `airlock serve` in its own
 terminal (then `run` uses it, and says so when its settings differ). `airlock dashboard --open` shows what airlock masked and blocked,
 and any crossings between identities, on a local page. It never shows the private values.
@@ -124,8 +123,8 @@ bin/airlock doctor            # Windows: .\bin\airlock.cmd doctor
 bin/airlock run -- claude
 ```
 
-`airlock report` lists anything that crossed between identities. If Ollama isn't running,
-airlock refuses to send anything: start the Ollama app and try again (`airlock doctor` says so). On Windows
+`airlock report` lists anything that crossed between identities. If Ollama isn't running
+and you didn't add `--rules-only`, airlock refuses to send anything: start the Ollama app and try again (`airlock doctor` says so). On Windows
 `run` waits for Claude Code and returns its exit code, alerts show as a toast (or a tray
 balloon), and paths like `C:\Users\you\code`, `C:/Users/you/code` and `/c/Users/you/code` all
 match.
