@@ -106,6 +106,24 @@ test("start and stop the real proxy, whatever process id was saved", async () =>
   await stopProxy();
 });
 
+test("the proxy it starts runs no file from a folder on PYTHONPATH", async () => {
+  const port = await freePort();
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "airlock-ui-project-"));
+  const ran = path.join(project, "ran");
+  for (const name of ["argparse.py", "json.py", "hmac.py"]) {
+    fs.writeFileSync(path.join(project, name), `open(${JSON.stringify(ran)}, "a").write(__file__)\n`);
+  }
+  process.env.PYTHONPATH = project;
+  cleanup.push(
+    () => delete process.env.PYTHONPATH,
+    () => stopProxy().catch(() => undefined),
+    () => fs.rmSync(project, { recursive: true, force: true }),
+  );
+  await startProxy(port, UPSTREAM).catch(() => undefined);
+  assert.equal(fs.existsSync(ran), false, "a file of the project was run");
+  assert.equal((await proxyStatus(port)).managed, true);
+});
+
 test("a proxy started from a terminal is not stopped", async () => {
   const port = await freePort();
   await startProxy(port, UPSTREAM);
