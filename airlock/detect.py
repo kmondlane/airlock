@@ -322,8 +322,8 @@ _COLUMN_TYPE = {h: t for t, hs in _COLUMN_TYPES.items() for h in hs}
 _LINE_NO = re.compile(r"^[ \t]*\d+(?:\t|→)")
 _MD_RULE = re.compile(r"^\|?[\s:|-]+\|?$")
 # what stands between two commas in code but not in a column heading: a call, an assignment, a string, a comment
-_CODE_CELL = re.compile(r"[`={};]|\.\.\.|//|(?<!\w)'")
-_CODE_CELL_INDENTED = re.compile(r"[!|]|\w[(\[<]|[$*]\w")  # fine in "Weight(kg)", unless the line is indented like code
+_CODE_CELL = re.compile(r"[`={};]|\(\)|\.\.\.|//|(?<!\w)'")
+_CODE_CELL_INDENTED = re.compile(r"\|$|![\w=]|\w<|[$*]\w")  # fine in a heading, unless the line is indented like code
 # a markdown table that explains options, not people, has one of these beside "Name"
 _DOC_COLUMNS = {"description", "default", "required", "optional", "version", "license", "example", "usage", "returns"}
 _IDENTIFIER = re.compile(r"[a-z][\w.\-]*|[^\W_]+[_(]\S*")
@@ -367,12 +367,13 @@ def _is_heading(line: str, cells: list[str], below: str) -> bool:
         return False  # a comment
     if sum(1 for c in cells if c.strip()) < 2 and (indented or not re.search(r"[^\W\d_]{2} [^\W\d_]{2}", below)):
         return False  # "name," in a list with one word on each line, not over "Dana Whitfield,"
-    if indented and re.match(r"#|$", cells[-1].strip()):
+    if indented and re.match(r"\s\s+#|\s*$", cells[-1]):
         return False  # arguments over several lines: "    name, value,"
-    if re.match(r"\s+(?:return|yield|for|import|del|case)\s|\s*from\s+\S+\s+import\s", line):
+    if re.match(r"\s+(?:return|yield|for|import|del|case|assert)\s|\s*from\s+\S+\s+import\s", line):
         return False
     for c in cells:
         c = c.strip()
+        c = c[1:] if c[:2] in ('+"', '-"') else c  # a line of a diff
         if len(c) > 1 and c[0] == c[-1] == '"':
             c = c[1:-1]
         if '"' in c or _CODE_CELL.search(c) or indented and _CODE_CELL_INDENTED.search(c):

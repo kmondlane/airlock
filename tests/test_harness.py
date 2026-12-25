@@ -163,7 +163,9 @@ class TablesWithoutTheModel(unittest.TestCase):
         for head in (["Name", "Plan", "Weight(kg)"], ["name", "First|Last", "Price ($)"], ["Name*", "Customers' notes", "Rate %"],
                      ["Name", "Score [1-5]", "# of seats"], ["name", "", ""]):
             for sep in (",", ", ", ";"):
-                for start, quote in (("", ""), ("", '"'), ("\ufeff", ""), ("+", "")):
+                for start, quote in (("", ""), ("", '"'), ("\ufeff", ""), ("+", ""), ("+", '"'), ("  ", "")):
+                    if start == "  " and not head[-1]:
+                        continue  # "    name," with one word on each line is code
                     text = "".join(start + sep.join(quote + c + quote for c in r) + "\r\n" for r in [head, *rows])
                     with self.subTest(text=text):
                         out = self.masked(text)[0]
