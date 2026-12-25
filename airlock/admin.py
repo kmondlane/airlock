@@ -231,6 +231,20 @@ def check_claude() -> tuple[str, str]:
     return WARN, "Claude Code (`claude`) isn't on PATH; install it before `airlock run -- claude`"
 
 
+def check_routes(port: int) -> list[tuple[str, str]]:
+    from .routes import find
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    env = dict(os.environ)
+    sure = find(env, cwd, port)
+    # what only `airlock run -- claude` itself is kept from
+    rest = [p for p in find(env, cwd, port, pinned=False) if p not in sure]
+    return [(FAIL, p) for p in sure] + [(WARN, f"if another program starts Claude Code: {p}") for p in rest] or [
+        (OK, "nothing in this terminal or in Claude Code's settings takes a session started here past airlock")]
+
+
 def run_doctor(config_path: str | None, port: int = 8787, as_json: bool = False) -> int:
     results: list[tuple[str, str]] = [(OK, f"airlock {__version__}"), check_python(), check_home()]
     results += check_secrets()
@@ -239,6 +253,7 @@ def run_doctor(config_path: str | None, port: int = 8787, as_json: bool = False)
     results += check_model(cfg)
     results.append(check_proxy(port))
     results.append(check_claude())
+    results += check_routes(port)
     failed = any(s == FAIL for s, _ in results)
     if as_json:
         print(json.dumps({"ok": not failed, "checks": [{"status": s, "message": m} for s, m in results]}, indent=2))
