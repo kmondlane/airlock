@@ -78,6 +78,9 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   still takes any session, and `airlock run` says so when the settings differ.)
 - The values in a project's `.env` files are masked from the first request on, also in a session that
   joins a running proxy. Before, the request for a title could go out with one in it.
+- A project with its own Python package called `airlock`, or with files named like Python's own modules,
+  can't take the place of airlock's code, also when your `PYTHONPATH` includes that project. Use the
+  `airlock` command for this, not `python -m airlock`.
 - Each session has its own placeholders, so a session can't be handed another session's values.
 - A file write (Write, Edit, MultiEdit, NotebookEdit) that would put a secret's placeholder into a
   file is refused, and the model is told why. Your files never get `[[SECRET_1]]`.

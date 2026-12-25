@@ -9,6 +9,7 @@ is in `airlock/`, uses only the Python standard library, and runs on your machin
 | File | What it owns |
 |---|---|
 | `__main__.py` | The `airlock` command: `serve`, `run`, `scan`, `allow`, `allow-crossing`, `ingest`, `watch`, `report`, `ask`, `init`, `doctor`, `dashboard`. |
+| `own_code.py` | Leaves the project you are in out of Python's module search before anything else is imported. |
 | `config.py` | Loads `~/.airlock/config.json` over the defaults, identities (`paths`, `denylist`, `accounts`), and the proxy token in `~/.airlock/token`. `AIRLOCK_HOME` moves the folder. |
 | `proxy.py` | The local HTTP server Claude Code talks to. Decides who may use it, filters the body, sends it to the API and streams the answer back. |
 | `engine.py` | The filter. `Engine` masks requests and puts values back into answers; `Vault` holds one session's placeholders; `SSERewriter` does the same for a streamed answer. Also the cross-identity checks, audit log entries and desktop notifications. |
@@ -23,7 +24,7 @@ is in `airlock/`, uses only the Python standard library, and runs on your machin
 | `common/` | License texts (MIT, ISC, BSD, Apache 2.0, MPL) whose passages never count as a crossing. |
 | `data/` | A list of given names used by the name rules. |
 
-Outside the package: `ui/` is the separate Next.js dashboard, `tools/` holds the wiretap and
+Outside the package: `airlock_start.py` is how airlock starts (below), `ui/` is the separate Next.js dashboard, `tools/` holds the wiretap and
 the test doubles (`mock_upstream.py`, `fake_local_model.py`), `demo/` the offline walkthrough,
 and `tests/` the test scripts CI runs.
 
@@ -32,6 +33,15 @@ and `tests/` the test scripts CI runs.
 `airlock run -- claude` starts the proxy if none is running and launches Claude Code with
 `ANTHROPIC_BASE_URL` pointing at it and the token in a header. From then on each call goes
 through these steps.
+
+**Whose code it is.** The project can hold a package called `airlock` or a file named like one of Python's
+modules, and Python may search it first: through `PYTHONPATH`, or the current folder with `python -m`. So the
+`airlock` command, both launchers in `bin/`, the `ui/` dashboard and `run`, for its proxy, all start
+`airlock_start.py`. It loads the `airlock` package next to it and no other. airlock's own processes and the
+launchers use `python -I`, which ignores both. The installed command can't, because pip writes how that starts.
+There `own_code.py` takes those folders out of the search, and stops airlock if Python has already loaded
+something from one. Python itself loads a few files before any program does, so a `PYTHONPATH` that includes a
+project you don't trust is unsafe for every Python program.
 
 **Whose proxy it is.** A proxy that `run` starts belongs to every session on its port, not to the one
 that started it. A short-lived helper starts it in a console or terminal session of its own, so

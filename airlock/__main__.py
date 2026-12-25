@@ -1,20 +1,23 @@
 """airlock: keep private details on your machine when you use a cloud coding agent.
 
-  python3 -m airlock serve                      start the proxy (port 8787)
-  python3 -m airlock run --identity work -- claude   launch Claude Code through it
-  python3 -m airlock scan FILE                  show what would be masked (dry run)
-  python3 -m airlock ingest --identity work --source otter FILE...   log notes into the ledger
-  python3 -m airlock watch --identity personal --source granola DIR  flag new notes live
-  python3 -m airlock ask "QUESTION" FILE...     send only the smallest generic question
-  python3 -m airlock allow-crossing ID          let a blocked detail or passage be in every identity
-  python3 -m airlock report                     after-the-fact cross-contamination review
-  python3 -m airlock init                       write your config (work and personal folders)
-  python3 -m airlock doctor                     check the setup and say how to fix it
-  python3 -m airlock dashboard                  local page: requests, blocks and flags
-  python3 -m airlock allow "Ada Lovelace"       never mask a value (fix a false positive)
-  python3 -m airlock serve --monitor            try it first: log only, send unchanged
+  airlock serve                      start the proxy (port 8787)
+  airlock run --identity work -- claude   launch Claude Code through it
+  airlock scan FILE                  show what would be masked (dry run)
+  airlock ingest --identity work --source otter FILE...   log notes into the ledger
+  airlock watch --identity personal --source granola DIR  flag new notes live
+  airlock ask "QUESTION" FILE...     send only the smallest generic question
+  airlock allow-crossing ID          let a blocked detail or passage be in every identity
+  airlock report                     after-the-fact cross-contamination review
+  airlock init                       write your config (work and personal folders)
+  airlock doctor                     check the setup and say how to fix it
+  airlock dashboard                  local page: requests, blocks and flags
+  airlock allow "Ada Lovelace"       never mask a value (fix a false positive)
+  airlock serve --monitor            try it first: log only, send unchanged
 """
-from __future__ import annotations
+if __name__ == "__main__":  # python -m airlock, which searches the current folder first
+    import sys
+    from .own_code import leave_out_the_project
+    leave_out_the_project(sys.path[:])
 
 import argparse
 import errno
@@ -116,15 +119,9 @@ def _listening(port: int) -> bool:
         return False
 
 
-# Runs airlock from the folder given as the first argument. `python -m airlock` would look for modules in
-# the current folder first, which is whatever project you are in. With -I only that folder and Python's own
-# are searched. bin/airlock and bin/airlock.cmd do the same.
-_ISOLATED = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
-             "from airlock.__main__ import main; sys.exit(main())")
-
-
 def _isolated() -> list[str]:
-    return [sys.executable, "-I", "-X", "utf8", "-c", _ISOLATED, str(Path(__file__).resolve().parent.parent)]
+    """This airlock, in a Python that searches neither the current folder nor PYTHONPATH (-I)."""
+    return [sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve().parent.parent / "airlock_start.py")]
 
 
 def _start_proxy(args):
