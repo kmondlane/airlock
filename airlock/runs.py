@@ -96,6 +96,31 @@ def open_runs(home: Path, port: int | None = None) -> list[dict]:
     return out
 
 
+def _seen(home: Path, pid: int) -> Path:
+    return home / "runs" / f"{pid}.seen"
+
+
+def note_request(home: Path, pid: str | None) -> None:
+    """The proxy, at a session's request: `run` warns when a session ends without one."""
+    if not re.fullmatch("[1-9][0-9]{0,8}", pid or "") or saw_request(home, int(pid)):
+        return
+    try:
+        _seen(home, int(pid)).touch()
+        for old in (home / "runs").glob("*.seen"):  # of sessions long gone; `run` may still look at a new one
+            if time.time() - old.stat().st_mtime > 60 and not pid_alive(int(old.stem)):
+                old.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def saw_request(home: Path, pid: int, forget: bool = False) -> bool:
+    f = _seen(home, pid)
+    if forget:
+        unregister(f)
+        return False
+    return f.exists()
+
+
 class Sessions:
     """The open sessions a proxy that `airlock run` started is for, by process id.
 

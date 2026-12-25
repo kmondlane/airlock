@@ -32,6 +32,10 @@ Safer
 - `airlock run` and the `ui/` dashboard check that whatever answers on the port knows your token before they send it.
 - When two finds overlap, everything they cover is masked, not only the one that won: with `MAIL_DOMAIN=mail.acme.example` in `.env`, `dana@mail.acme.example` is masked whole.
 - A denylist term in another case, an account email in another case or a custom rule's match is blocked in the other identity every time, not only the first.
+- `airlock run` no longer lets Claude Code's own settings lead a session past the proxy, unmasked. It refuses to start when a provider switch (Bedrock, Mantle, Claude on AWS, Vertex, Claude on Google Cloud, Foundry) is on in the terminal or in a settings file, when a settings file has an `ANTHROPIC_BASE_URL` of its own, and for `claude --cloud`, `--remote`, `--desktop`, `attach` and `agents`. It also pins the address with `--settings`, so a settings file that changes during the session makes no difference (for `claude` and `npx`; a script that starts Claude Code gets the check at the start only). For a company gateway, set `AIRLOCK_UPSTREAM`.
+- With `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` set and no `NO_PROXY` for this computer, Claude Code sent its requests to that web proxy before airlock had masked them. `airlock run` now adds `127.0.0.1,localhost` to `NO_PROXY`.
+- `/feedback` and the session survey are off in an `airlock run` session: they send the conversation unmasked.
+- `airlock run` says so when a session ends and nothing from it came through the proxy, and `airlock doctor` finds the settings above.
 - A working folder on a network share is compared with your configured folders by name only, never opened.
 - A value goes back into a call to a tool that offers it only when the tool's definition has the value itself, not just its placeholder.
 - License texts, your global git author and Claude's commit trailer don't count as crossings, and an installed copy now ships those license texts (#8).

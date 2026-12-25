@@ -276,12 +276,15 @@ class Run(unittest.TestCase):
                               cwd=TMP, env=env, capture_output=True, text=True, timeout=60)
 
     def told(self, p):
-        """The header lines the command got, but for its folder, which is checked here."""
+        """The header lines the command got, but for its folder and process id, which are checked here."""
         lines = set(p.stdout.split("\n")) - {""}
         folder = [x for x in lines if x.startswith("x-airlock-folder: ")]
         self.assertEqual(len(folder), 1, p.stdout)
         self.assertTrue(os.path.samefile(folder[0].split(": ", 1)[1], TMP))
-        return lines - set(folder)
+        pid = [x for x in lines if x.startswith("x-airlock-pid: ")]
+        self.assertEqual(len(pid), 1, p.stdout)
+        self.assertRegex(pid[0], r"^x-airlock-pid: [1-9][0-9]*$")
+        return lines - set(folder) - set(pid)
 
     def test_passes_the_token_and_identity(self):
         p = self.run_child("--identity", "work")

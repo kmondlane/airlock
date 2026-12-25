@@ -291,7 +291,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                     out |= {"pid": os.getpid(), "instance": os.environ.get("AIRLOCK_INSTANCE")}
                     # lets `airlock run` see whether this proxy does what its session wants, and join it if so
                     out |= {"settings": settings, "mode": engine.cfg.raw.get("mode", "enforce"),
-                            "for_runs": sessions is not None}
+                            "for_runs": sessions is not None, "marks_requests": True}
                     if sessions is not None and self.headers.get("x-airlock-settings") == settings:
                         out["joined"] = sessions.add(self.headers.get("x-airlock-pid"))
                 body = json.dumps(out).encode()
@@ -328,6 +328,7 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 why = f"airlock: refused {path}; only the Messages API is allowed through"
                 engine.audit_refusal(self.headers, None, path, why)
                 return self._error(403, why)
+            runs.note_request(engine.home, self.headers.get("x-airlock-pid"))
             if engine.monitor:
                 return self._monitor(raw, path)
             body = None
