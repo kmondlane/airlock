@@ -208,7 +208,7 @@ def main():
         beat(6, "After the fact: airlock report")
         for line in d.airlock("report").splitlines()[:6]:
             print(f"   {line}")
-        print(f"\n{D}Next: pipx install git+https://github.com/kmondlane/airlock, then airlock init, "
+        print(f"\n{D}Next: pipx install git+https://github.com/kmondlane/airlock@v0.3.0, then airlock init, "
               f"airlock doctor, and airlock run --monitor -- claude{X}")
     finally:
         d.close()

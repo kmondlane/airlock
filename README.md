@@ -28,8 +28,10 @@ Add `--ollama` to include your local model.
 You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has no other dependencies.
 
 ```sh
-pipx install git+https://github.com/kmondlane/airlock   # or: pip install --user git+https://...
-ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
+# no pipx yet? Ubuntu or Debian: sudo apt install pipx    macOS: brew install pipx
+# then: pipx ensurepath, and open a new terminal
+pipx install git+https://github.com/kmondlane/airlock@v0.3.0
+ollama pull qwen2.5:3b                                  # the local model (not for commercial use, see below)
 airlock init                                            # which folders are work, which are personal
 airlock doctor                                          # checks everything and says how to fix it
 cd ~/code/some-project && airlock run --monitor -- claude   # first days: log only, change nothing
@@ -37,6 +39,10 @@ airlock report                                          # what it would have mas
 airlock allow "Some Public Name"                        # fix any false positives you see
 cd ~/code/some-project && airlock run -- claude         # then protect for real
 ```
+
+The default model, qwen2.5:3b, comes under [Qwen's research license](https://ollama.com/library/qwen2.5:3b-instruct/blobs/b5c0e5cf74cf):
+for commercial use, ask Qwen for a license or pick another model with `airlock init --model NAME`. It's the only model
+airlock has been tried with.
 
 Starting in monitor mode is optional but recommended: requests go out unchanged while you see
 what airlock would do on your real work. Drop `--monitor` when the report looks right.
@@ -59,7 +65,7 @@ personal sessions (company, clients, code names) and your email addresses, then 
 Install Python from python.org (tick "Add to PATH"), then Ollama and pipx (`py -m pip install --user pipx`, then `py -m pipx ensurepath` and open a new window). Run each line on its own:
 
 ```powershell
-pipx install git+https://github.com/kmondlane/airlock
+pipx install git+https://github.com/kmondlane/airlock@v0.3.0
 ollama pull qwen2.5:3b
 airlock init
 airlock doctor
@@ -254,6 +260,7 @@ never sent, not even masked.
 - `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.
 - `python3 tests/test_coverage.py`: project instructions, nested `.env` files, token counts, the audit log.
 - `python3 tests/test_tools.py`: tool definitions are masked and the tools still work.
+- `python3 tests/test_whole_request.py`: fields outside the chat are masked too, and a name wherever it stands in it.
 - `python3 tests/test_windows.py`: Windows behaviour, checked on any OS: `run` waits and keeps
   arguments with spaces, backslash and Git Bash paths, `C:\Users\...` home folders, the toast
   command (text passed only through environment variables), the `.cmd` launcher, and a
@@ -271,8 +278,16 @@ Does not protect against:
 - **Text only the rules check**: skill and agent descriptions, `--append-system-prompt` and output styles
   can't be told apart from Claude Code's own prompt, so the local model skips them, and it would
   need minutes for tool definitions (MCP servers' included). Put names that appear there in the denylist.
+- **Parts Claude Code doesn't normally send**: search results and MCP calls that the API makes itself, and the names of
+  the fields in a tool call (`{"Dana Roe": 1}`), aren't masked.
 - **Names of tools and their fields** can't be masked without breaking the tool. The proxy warns when one
   contains a denylist term or a known secret: rename that MCP server or turn it off.
+- **Auto mode's own check.** Anthropic asks proxies to pass the field for it (`safeguards`) unchanged. airlock changes it
+  only where it holds a private value, and puts the same placeholder there as in the chat. In a
+  first run against the live API (Claude Code 2.1.353) the check kept working. If a later version doesn't take it,
+  Claude Code uses its own check or asks you.
+- **Old chats.** Claude Code saves chats on your computer with the real values in them. If you resume one without
+  airlock, they are sent unmasked.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).
@@ -307,7 +322,8 @@ identity routing, blocking), plus the offline suite on Linux, macOS and Windows.
 with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0; a
 re-run passed apart from a test port clash, fixed since. Answers in the shapes Anthropic documents
 (text, tool calls, thinking, web search, error events) are tested offline against its published
-examples (`tests/test_anthropic_shapes.py`); a run against the live API hasn't been recorded yet.
+examples (`tests/test_anthropic_shapes.py`); one short
+auto mode session against the live API, on Windows and with the local model off, passed on Dec 25, 2026.
 Run `airlock doctor` and try both before you demo.
 
 ## Layout

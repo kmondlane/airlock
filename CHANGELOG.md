@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (Dec 25, 2026)
 
 Before you upgrade
 - Only sessions started with `airlock run` can use the proxy. Each request needs the token in `~/.airlock/token`; if you set `ANTHROPIC_BASE_URL` by hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Web pages and any Host but 127.0.0.1, localhost and ::1 are refused.
@@ -33,6 +33,8 @@ Safer
 - A denylist term in another case, an account email in another case or a custom rule's match is blocked in the other identity every time, not only the first.
 - `airlock run` no longer lets Claude Code's own settings lead a session past the proxy, unmasked. It refuses to start when a provider switch (Bedrock, Mantle, Claude on AWS, Vertex, Claude on Google Cloud, Foundry) is on in the terminal or in a settings file, when a settings file has an `ANTHROPIC_BASE_URL` of its own, and for `claude --cloud`, `--remote`, `--desktop`, `attach` and `agents`. It also pins the address with `--settings`, so a settings file that changes during the session makes no difference (for `claude` and `npx`; a script that starts Claude Code gets the check at the start only). For a company gateway, set `AIRLOCK_UPSTREAM`.
 - With `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` set and no `NO_PROXY` for this computer, Claude Code sent its requests to that web proxy before airlock had masked them. `airlock run` now adds `127.0.0.1,localhost` to `NO_PROXY`.
+- The other fields of a request are masked now too, not only the chat, the system prompt and the tools. In auto mode Claude Code adds one (`safeguards`) with your folders, git remotes and permission rules, for the API's check of each command; it gets the same placeholders as the chat. Fields that hold only modes, ids and names the API must recognise stay as they are. A field that a later Claude Code adds is masked.
+- A name that is recognised late in a request (in a table, or by the local model) is also masked where it stood earlier in that same request. Before, only the next request did that.
 - `/feedback` and the session survey are off in an `airlock run` session: they send the conversation unmasked.
 - `airlock run` says so when a session ends and nothing from it came through the proxy, and `airlock doctor` finds the settings above.
 - A working folder on a network share is compared with your configured folders by name only, never opened.

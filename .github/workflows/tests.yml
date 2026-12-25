@@ -48,6 +48,7 @@ jobs:
           python tests/test_coverage.py
           python tests/test_narrow.py
           python tests/test_tools.py
+          python tests/test_whole_request.py
           python tests/test_anthropic_shapes.py
           python tests/test_unreachable.py
       - name: Offline end-to-end tests
