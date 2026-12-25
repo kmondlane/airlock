@@ -58,7 +58,7 @@ class _Server(ThreadingHTTPServer):
 
 from urllib.parse import urlparse
 
-from .config import UnknownIdentity, settings_id
+from .config import RULES_ONLY, UnknownIdentity, settings_id
 from .engine import Blocked, Ctx, Engine, SSERewriter
 
 FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
@@ -546,6 +546,7 @@ def preflight(port: int, token: str, identity: str | None, settings: str, pid: i
                       "If it is an older airlock, restart it: airlock serve. Otherwise pick another port with --port") from None
     if out.get("airlock") is not True:
         raise Refused(out.get("error", {}).get("message", "airlock: the proxy refused"))
+    out["local_model"] = health.get("local_model")
     notes = out["notes"] = []
     if out["mode"] != "enforce":
         notes.append(f"airlock: WARNING the proxy on port {port} is in MONITOR mode: requests go out unchanged and "
@@ -554,8 +555,7 @@ def preflight(port: int, token: str, identity: str | None, settings: str, pid: i
         notes.append("airlock: WARNING this proxy fails open: when the local model fails, requests go out with "
                      "only the rules applied")
     if not health.get("local_model"):
-        notes.append("airlock: WARNING this proxy runs without the local model: only the rules apply, so names "
-                     "in free text can get through")
+        notes.append(f"airlock: RULES ONLY, without the local model. {RULES_ONLY}.")
     return out
 
 

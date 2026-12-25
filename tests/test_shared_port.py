@@ -444,6 +444,72 @@ class Settings(Shared):
         self.assert_gone()
 
 
+class RulesOnly(Shared):
+    """`airlock run --rules-only`, where the config expects a local model and none is running."""
+
+    def setUp(self):
+        super().setUp()
+        self.model = {"enabled": True, "url": f"http://127.0.0.1:{free_port()}/v1/chat/completions"}
+        self.write_config(local_model=self.model)
+
+    def test_it_protects_without_a_model(self):
+        folder = self.tmp / "project"
+        folder.mkdir()
+        (folder / ".env").write_text("DB_PASSWORD=correcthorsebattery\n")
+        s = self.open("--rules-only", cwd=folder)
+        self.works(s)
+        Api.seen.clear()
+        status, answer = s.ask(f"Marigold uses correcthorsebattery and {SECRET}")
+        self.assertEqual(status, 200, answer)
+        for private in ("Marigold", "correcthorsebattery", SECRET):
+            self.assertNotIn(private, Api.seen[0][1])
+
+    def test_it_says_what_it_does_not_look_for(self):
+        self.assertIn("RULES ONLY", self.open("--rules-only").err)
+        self.assertIn("doesn't look for other names", self.open("--rules-only").err, "also when it joins")
+
+    def test_without_it_a_missing_model_still_refuses(self):
+        s = self.open()
+        self.assertNotIn("RULES ONLY", s.err)
+        status, answer = s.ask()
+        self.assertEqual((status, Api.seen), (400, []), answer)
+        self.assertIn("local model not running", answer)
+
+    def test_the_two_kinds_do_not_join_each_other(self):
+        for first, second, why in (("--rules-only",), (), "is rules only"), ((), ("--rules-only",), "uses the local model"):
+            with self.subTest(first=first):
+                self.port = free_port()
+                self.open(*first)
+                said = self.refused(*second)
+                self.assertIn(why, said)
+                self.assertIn("--port", said)
+
+    def test_a_later_rules_only_proxy_does_not_serve_an_open_full_session(self):
+        stays = self.open()
+        self.end_proxy(stays)
+        self.open("--rules-only")
+        Api.seen.clear()
+        status, answer = stays.ask()
+        self.assertEqual((status, Api.seen), (403, []), answer)
+
+    def test_a_model_turned_off_in_the_config_is_the_same_thing(self):
+        self.write_config(local_model={**self.model, "enabled": False})
+        self.open("--rules-only")
+        self.works(self.open())
+
+    def test_your_own_serve_is_used_and_the_difference_said(self):
+        for flags, session, why in (("--rules-only",), (), "is rules only"), ((), ("--rules-only",), "uses the local model"):
+            with self.subTest(serve=flags):
+                self.port = free_port()
+                p = subprocess.Popen([sys.executable, "-m", "airlock", "serve", "--port", str(self.port), *flags],
+                                     cwd=self.tmp, env=self.env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(p.wait, 30)
+                self.addCleanup(p.kill)
+                self.assertTrue(wait_for(lambda: listening(self.port)))
+                self.assertIn(why, self.open(*session).err)
+
+
 class ProjectFolder(Shared):
     def test_no_file_of_the_project_is_run(self):
         """Both processes that start a proxy leave the folder of the session out of Python's search."""

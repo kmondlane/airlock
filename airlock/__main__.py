@@ -2,6 +2,7 @@
 
   airlock serve                      start the proxy (port 8787)
   airlock run --identity work -- claude   launch Claude Code through it
+  airlock run --rules-only -- claude      the same without a local model: names aren't looked for
   airlock scan FILE                  show what would be masked (dry run)
   airlock ingest --identity work --source otter FILE...   log notes into the ledger
   airlock watch --identity personal --source granola DIR  flag new notes live
@@ -136,7 +137,8 @@ def _start_proxy(args):
     env = dict(os.environ, AIRLOCK_HOME=str(cfgmod.HOME.resolve()))
     config = ["--config", str(Path(args.config).expanduser().resolve())] if args.config else []
     rc = subprocess.call([*_isolated(), *config, "serve", "--port", str(args.port),
-                          "--for-run", str(os.getpid()), *(["--monitor"] if args.monitor else []), "--detach"],
+                          "--for-run", str(os.getpid()), *(["--monitor"] if args.monitor else []),
+                          *(["--rules-only"] if args.rules_only else []), "--detach"],
                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     if rc:
         sys.exit(rc)  # the helper said why
@@ -188,12 +190,16 @@ def _join_proxy(args, token: str, identity: "str | None", settings: str) -> dict
         time.sleep(0.2)
 
 
-def _differs(proxy: dict, monitor: bool) -> str:
+def _differs(proxy: dict, monitor: bool, model: bool) -> str:
     """How a proxy with other settings than this session's would treat it."""
     if proxy["mode"] == "monitor" and not monitor:
         return "is in monitor mode: it would send everything from this session unchanged"
     if monitor and proxy["mode"] != "monitor":
         return "isn't in monitor mode, so --monitor doesn't apply: it masks and blocks"
+    if model and not proxy["local_model"]:
+        return "is rules only: it doesn't use the local model, so it doesn't look for names in what this session sends"
+    if proxy["local_model"] and not model:
+        return "uses the local model, and this session is rules only: it refuses requests while the model is down"
     return ("was started with other settings than this session has (another config or API address, "
             "or the config changed since)")
 
@@ -218,10 +224,11 @@ def cmd_run(args):
         elif line.strip() and not name.strip().lower().startswith("x-airlock-"):
             keep.append(line)
     token = cfgmod.proxy_token(cfgmod.HOME)
-    settings = cfgmod.settings_id(cfg, cfgmod.HOME, cfgmod.upstream(), bool(cfg.local_model.get("enabled")))
+    model = bool(cfg.local_model.get("enabled")) and not args.rules_only
+    settings = cfgmod.settings_id(cfg, cfgmod.HOME, cfgmod.upstream(), model)
     proxy = _join_proxy(args, token, identity, settings)
     if proxy["settings"] != settings:
-        how = f"the proxy on port {args.port} {_differs(proxy, args.monitor)}"
+        how = f"the proxy on port {args.port} {_differs(proxy, args.monitor, model)}"
         if proxy["for_runs"]:  # another session's: nobody chose it for this one
             sys.exit(f"airlock: {how}. Another session started it, so this one wasn't started. Give this one a port "
                      f"of its own (airlock run --port N), or close the sessions on port {args.port} first.")
@@ -392,7 +399,8 @@ def cmd_report(args):
     if s["masked_by_type"]:
         print("  masked: " + ", ".join(f"{t} {n}" for t, n in s["masked_by_type"].items()))
     if s["local_model_status"]:
-        print("  local model: " + ", ".join(f"{k} {n}" for k, n in sorted(s["local_model_status"].items())))
+        print("  local model: " + ", ".join(f"{'off (rules only)' if k == 'off' else k} {n}"
+                                            for k, n in sorted(s["local_model_status"].items())))
     print()
     ev = eng.ledger.events(since)
     shared = eng.ledger.shared_entities()
@@ -446,7 +454,8 @@ def main(argv=None):
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8787)
     s.add_argument("--upstream", default=cfgmod.upstream())
-    s.add_argument("--no-llm", action="store_true", help="rules only, no local model")
+    s.add_argument("--rules-only", "--no-llm", dest="no_llm", action="store_true",
+                   help="no local model: names and other personal details aren't looked for")
     s.add_argument("--fail-open", action="store_true", help="if the local model fails, send with rules only")
     s.add_argument("--warn", action="store_true", help="flag cross-identity mixing but don't block")
     s.add_argument("--monitor", action="store_true",
@@ -463,6 +472,9 @@ def main(argv=None):
                    help="don't start the proxy if it isn't running; fail instead")
     r.add_argument("--monitor", action="store_true",
                    help="start the proxy in monitor mode (log only, change nothing)")
+    r.add_argument("--rules-only", action="store_true",
+                   help="no Ollama or local model needed: masks keys, passwords, .env values and the names you "
+                        "listed; other names and personal details aren't looked for")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     r.set_defaults(fn=cmd_run)
 
@@ -526,6 +538,7 @@ def main(argv=None):
     d = sub.add_parser("doctor", help="check the setup and say how to fix what's wrong")
     d.add_argument("--port", type=int, default=8787, help="proxy port to check")
     d.add_argument("--json", action="store_true")
+    d.add_argument("--rules-only", action="store_true", help="check the setup for airlock run --rules-only")
     d.set_defaults(fn=cmd_doctor)
 
     db = sub.add_parser("dashboard", help="local web page with requests, blocks and cross-identity flags")

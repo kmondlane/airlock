@@ -38,6 +38,10 @@ airlock allow "Some Public Name"                        # fix any false positive
 cd ~/code/some-project && airlock run -- claude         # then protect for real
 ```
 
+No Ollama? `airlock run --rules-only -- claude` masks keys, passwords, emails, `.env` values and the
+names you listed, with no model to install. It doesn't look for other names, addresses or personal
+details. `airlock doctor --rules-only` checks the setup for it.
+
 Starting in monitor mode is optional but recommended: requests go out unchanged while you see
 what airlock would do on your real work. Drop `--monitor` when the report looks right.
 

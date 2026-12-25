@@ -171,6 +171,22 @@ class Doctor(Base):
         self.assertIn("ollama pull llama3.2:1b", out.stdout)
         self.assertEqual(out.returncode, 1)
 
+    def test_rules_only_needs_no_model_and_says_what_it_misses(self):
+        self.write_config(free_port())
+        port = free_port()
+        out = self.airlock("doctor", "--port", str(port))
+        self.assertIn("airlock run --rules-only", out.stdout, "the other way on, next to the failed check")
+        out = self.airlock("doctor", "--rules-only", "--port", str(port))
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("[warn] rules only", out.stdout)
+        self.assertIn("doesn't look for other names", out.stdout)
+        self.start("-m", "airlock", "serve", "--rules-only", "--port", str(port), port=port)
+        out = self.airlock("doctor", "--rules-only", "--port", str(port))
+        self.assertIn(f"[warn] proxy {cli.__version__} running on port {port} with RULES ONLY (fail closed)", out.stdout)
+        page = dashboard.render(dashboard.summarize(self.tmp / "empty", days=7), dashboard.proxy_state(port))
+        self.assertIn('class="notice warn', page)
+        self.assertIn("The proxy is rules only", page)
+
 
 class Dashboard(Base):
     def seed(self, home: Path):
@@ -229,6 +245,7 @@ class Dashboard(Base):
         out = self.airlock("report")
         self.assertIn("Requests in the last 7 day(s): 4 (2 sent, 2 blocked)", out.stdout, out.stderr)
         self.assertIn("blocked, local model down: 1", out.stdout)
+        self.assertIn("off (rules only) 1", out.stdout)
 
 
 class DashboardStates(Base):

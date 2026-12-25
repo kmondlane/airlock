@@ -9,6 +9,7 @@ Before you upgrade
 - `airlock allow` still means "never mask this value". The new `airlock allow-crossing ID` lets a flagged detail, passage or file be in every identity.
 
 New
+- `airlock run --rules-only -- claude` works without Ollama or a local model. It masks what the rules find (keys, passwords, emails and the like), `.env` values and the names you listed. It doesn't look for other names, addresses or personal details, and says so at the start, in `airlock doctor`, in `airlock report` and on both dashboards. Without the flag nothing changes: if the local model is missing, requests are refused. The two kinds of session don't share a proxy that `airlock run` started. `airlock doctor --rules-only` checks the setup for it, and `airlock serve` takes the same flag (`--no-llm` still works).
 - Dashboard in `ui/` (T3 stack: Next.js, tRPC, Tailwind) for status, requests, crossings, identities, settings and note imports, on 127.0.0.1:8790. `airlock dashboard` is still there and needs no Node.
 - Each session gets its own placeholders, so one session can't be shown another's values. What one session found is still masked in all of them.
 - `airlock allow-crossing ID` (and `--list`, `--remove`): exceptions to crossings, stored as hashes. Block messages give the id.

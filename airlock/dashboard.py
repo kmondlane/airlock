@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from . import __version__
+from .config import RULES_ONLY
 from .ledger import Ledger
 
 
@@ -168,6 +169,8 @@ def _notices(s: dict, proxy: dict | None) -> list[tuple[str, str]]:
             out.append(("warn", "The proxy is in monitor mode: requests go out unchanged, and airlock only logs "
                         "what it would have masked or blocked. To protect requests, restart it without "
                         "<code>--monitor</code> and with <code>\"mode\": \"enforce\"</code> in config.json."))
+        if proxy.get("airlock") and "local_model" in proxy and not proxy["local_model"]:
+            out.append(("warn", f"The proxy is rules only, without the local model. {html.escape(RULES_ONLY)}."))
     failed = s["local_model_status"].get("failed", 0)
     if failed:
         how = s.get("local_model_failed") or {}

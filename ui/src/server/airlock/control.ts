@@ -185,7 +185,7 @@ export async function proxyStatus(port = 8787) {
           mode: said.mode === "monitor" ? ("monitor" as const) : ("enforce" as const),
           failClosed: said.fail_closed !== false,
           version: typeof said.version === "string" ? said.version : null,
-          // serve --no-llm runs rules only whatever the file says; null from airlocks that don't say
+          // serve --rules-only means rules only whatever the file says; null from airlocks that don't say
           localModel: "local_model" in said ? said.local_model !== null : null,
         }
       : null;
