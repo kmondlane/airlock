@@ -32,9 +32,10 @@ print(urllib.request.build_opener(urllib.request.ProxyHandler({{}})).open(req, t
 
 
 class Project(Shared):
-    # every module of Python's but those that Python itself loads before a line of airlock runs
+    # every module of Python's but those loaded before a line of airlock runs: by Python itself, and `re` by
+    # the command that some versions of pip write
     MODULES = sys.stdlib_module_names - set(subprocess.run(
-        [sys.executable, "-I", "-c", "import runpy, sys; print(*sys.modules)"], check=True, capture_output=True,
+        [sys.executable, "-I", "-c", "import re, runpy, sys; print(*sys.modules)"], check=True, capture_output=True,
         text=True).stdout.split())
 
     def setUp(self):
@@ -64,8 +65,10 @@ class Checks:
     """For every way to start airlock."""
 
     def test_the_proxy_a_session_gets_is_the_real_one(self):
+        ask = self.tmp / "ask.py"  # a file: a .cmd takes no argument of several lines
+        ask.write_text(_ASK, encoding="utf-8")
         Api.seen.clear()
-        p = self.airlock("run", "--port", self.port, "--", sys.executable, "-I", "-c", _ASK)
+        p = self.airlock("run", "--port", self.port, "--", sys.executable, "-I", ask)
         self.only_airlock()
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "200"), p.stderr)
         self.assertEqual(len(Api.seen), 1)
