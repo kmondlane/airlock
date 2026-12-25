@@ -50,6 +50,7 @@ Fixes
 - Several sessions started at once in a new airlock folder all start, with one key and one token between them. Before, some stopped with `FileExistsError` while the key file was being made, and one could have read it half-written. A key file that is damaged now stops airlock with a reason instead of being used, and `airlock doctor` reports it.
 - Windows: sessions running at the same time no longer overwrite each other's lines in `serve.log` or `audit.jsonl`, so the log, `airlock report` and the dashboards no longer miss requests.
 - When the local model lists a whole instruction or `DB_USER=kiosk_reader` as private, only the private part is masked, so Claude no longer writes the instruction or the setting's name into your file. A name, email and phone listed together get a placeholder each.
+- Code with commas in it is no longer read as a table, so words such as `version` stay readable and aren't masked in every file after it. An ordinary lower-case word that does stand in a table is masked there only. Names in CSV files are masked as before, there and in later text.
 - The dashboard's Stop only stops a proxy it started, never another program that reused its process id.
 - The dashboard won't save over a config file it can't read.
 - macOS: the proxy no longer waits up to half a minute on a reverse-DNS lookup before it listens.

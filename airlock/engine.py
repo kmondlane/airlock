@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import detect, osutil
+from . import detect, narrow, osutil
 from .config import Config, UnknownIdentity
 from .ledger import _REMINDER as _HARNESS
 from .ledger import Ledger, append_audit
@@ -421,8 +421,10 @@ class Engine:
         out, pos = [], 0
         for s in spans:
             out.append(text[pos:s.start])
-            # a value found before keeps its first type
-            typ = self.known.setdefault(s.value, s.type)
+            # a value found before keeps its first type. An ordinary word in a table ("version") is masked
+            # there only: remembered, it would be masked in all code from then on
+            passing = s.source == "table" and not s.owner and s.value.islower() and narrow.ordinary(s.value)
+            typ = self.known.get(s.value, s.type) if passing else self.known.setdefault(s.value, s.type)
             out.append(ctx.vault.placeholder(s.value, typ))
             pos = s.end
             for f in (s, *s.parts):
@@ -433,7 +435,7 @@ class Engine:
                 if key not in ctx.findings or (owner and not ctx.findings[key].owner):
                     prev_cross = ctx.findings[key].cross if key in ctx.findings else False
                     ctx.findings[key] = Finding(f.value, typ, f.source, owner, prev_cross)
-                if not ctx.in_system and not any(a <= f.start and f.end <= b for a, b in harness):
+                if not ctx.in_system and not passing and not any(a <= f.start and f.end <= b for a, b in harness):
                     ctx.findings[key].cross = True
         out.append(text[pos:])
         return "".join(out)
