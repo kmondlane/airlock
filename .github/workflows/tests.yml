@@ -88,6 +88,7 @@ jobs:
           for i in $(seq 20); do sleep 1; airlock doctor --rules-only | grep "proxy not running" && break; done
           airlock doctor --rules-only | grep -q "proxy not running"  # it stopped by itself
           pipx uninstall airlock
+          hash -r  # or bash answers with where it was
           if command -v airlock; then exit 1; fi
       - name: The README's step to delete what airlock kept
         if: runner.os != 'Windows'
