@@ -112,6 +112,21 @@ class CustomRules(unittest.TestCase):
         self.assertTrue(any(h["from"] == "work" and h["to"] == "personal" for h in hits), hits)
         self.assertNotIn("ACME-4821", json.dumps(body))
 
+    def test_an_owned_value_is_flagged_every_time(self):
+        # once masked, a value is also a known one, without an owner: that must not hide whose it is
+        for text in ("remind me about ACME-4821", "ask NORTHWIND health", "\u0130\u0130 Northwind Health",
+                     "mail Me@Northwind-Health.example"):
+            eng = make(self.tmp, {"on_cross_identity": "block", "identities": {"work": {
+                "denylist": ["Northwind Health"], "accounts": ["me@northwind-health.example"]}},
+                "custom_rules": [{"name": "ticket", "pattern": "ACME-[0-9]+", "type": "TICKET", "identity": "work"}]})
+            for session in ("a", "a", "b"):
+                body = {"messages": [{"role": "user", "content": text}]}
+                ctx = eng.filter_request(body, {"x-airlock-identity": "personal", "x-claude-code-session-id": session})
+                with self.subTest(text=text, session=session):
+                    self.assertIsNotNone(eng.raise_flags(eng.check_cross(ctx), "t"))
+                    for part in ("4821", "northwind", "health"):
+                        self.assertNotIn(part, json.dumps(body["messages"]).lower())
+
     def test_bad_rules_are_refused_with_the_reason(self):
         for rule, words in [({"pattern": "ACME-[0-9"}, "bad pattern"),
                             ({"pattern": "x", "type": "ticket"}, "capital letters"),

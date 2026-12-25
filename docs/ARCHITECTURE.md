@@ -68,6 +68,8 @@ can't fill it). The one exception is Claude Code's own startup check, `HEAD /api
 token or body: it gets the same 403, but it isn't logged as a blocked request. Only `/airlock/health` and `/_airlock/hello` answer without a token, and they reveal nothing
 private. `/_airlock/check` needs the token like everything else. It gives the proxy's process id, so the
 dashboard can stop the proxy it started, and its settings, so `airlock run` can compare them and sign in.
+`airlock run` sends a random value with `/_airlock/hello` and gets back a keyed hash of it and the
+port, made with the token (`hello_proof`). Without the right one it doesn't send the token.
 
 ### 2. What may go through (`proxy.py`, `do_POST`)
 
@@ -98,11 +100,14 @@ known this run, your denylist and account emails and `.env` values, custom rules
 rules, table columns, and a user name repeated from a home path. Then, for text the model
 should read, the local model. Values you marked with `airlock allow` are then dropped from
 the list. Where spans overlap, `detect.resolve` keeps one: a secret
-first, then the longer span, then the earlier one. Each kept span is swapped for its placeholder, such as `[[EMAIL_2]]`, from the
+first, then the longer span, then one that says whose value it is, then the earlier one. `detect.widen` then grows that one over everything
+it overlapped, so no part of the others is sent; it keeps the secret's type and the owner. Each such span is swapped for its placeholder, such as `[[EMAIL_2]]`, from the
 session's vault.
 
 Claude Code's own text (the system prompt and `<system-reminder>` blocks) gets the rules but
-not the local model, unless `skip_harness_text_in_model` is false. Assistant turns get the
+not the local model, unless `skip_harness_text_in_model` is false. A tool result is checked whole,
+since a file or page can hold the same tags; only for passages are reminders at its very end left
+out, where Claude Code adds its own. Assistant turns get the
 rules only. The model's answers are cached per chunk, so a long conversation only pays for
 what is new.
 

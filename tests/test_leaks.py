@@ -273,5 +273,64 @@ class NoSecretsInLinks(unittest.TestCase):
         self.assertEqual(plain(e, [f"[mail](mailto:{ph})"]), "[mail](mailto:dana.w@client.example)")
 
 
+class Overlaps(unittest.TestCase):
+    """Two finds that overlap are masked as one: nothing of either is left."""
+
+    def sent(self, text, env="", items=(), identity="personal", sessions=("s",)):
+        tmp = Path(tempfile.mkdtemp(prefix="airlock-overlap-"))
+        (tmp / "app.env").write_text(env)
+        (tmp / "c.json").write_text(json.dumps({
+            "default_identity": "personal", "desktop_notifications": False, "env_paths": [str(tmp / "app.env")],
+            "identities": {"work": {"denylist": ["Project Bluefin"]}, "personal": {}}}))
+        lm = mock.Mock(model="m", url="u")
+        lm.scan.side_effect = lambda t: ([detect.Span(t.index(i), t.index(i) + len(i), "OTHER", i, "llm")
+                                          for i in items if i in t], False)
+        e = Engine(config.load(str(tmp / "c.json")), tmp / "home", lm, log=lambda m: None)
+        self.addCleanup(e.ledger.close)
+        for s in sessions:
+            body = {"messages": [{"role": "user", "content": text}]}
+            ctx = e.filter_request(body, {"x-airlock-identity": identity, "x-claude-code-session-id": s})
+        return body["messages"][0]["content"], ctx, e
+
+    def test_an_env_value_inside_an_email(self):
+        for sessions in (("s",), ("s", "s", "t")):
+            out, _, _ = self.sent("ask tomas.ferreira@mail.kestrel.example today", "MAIL_DOMAIN=mail.kestrel.example\n",
+                                  sessions=sessions)
+            self.assertRegex(out, r"^ask \[\[SECRET_\d+\]\] today$")
+
+    def test_a_long_find_around_an_ssn(self):
+        item = "Quillon Vashti, 9 Birch Lane, SSN 123-45-6789"
+        out, ctx, e = self.sent(item + ".", items=[item])
+        self.assertRegex(out, r"^\[\[SSN_\d+\]\]\.$")
+        self.assertEqual(e.rehydrate(out, ctx.vault, before=""), item + ".")
+        self.assertEqual(e.rehydrate(out, ctx.vault, allow_secrets=False), out)
+        body = {"messages": [{"role": "user", "content": "again 123-45-6789"}]}  # the number alone is known too
+        e.filter_request(body, {"x-airlock-identity": "personal"})
+        self.assertNotIn("6789", json.dumps(body))
+
+    def test_the_owner_is_kept(self):
+        for env, items in (("SESSION_KEY=Bluefin\n", ()), ("", ("the Project Bluefin renewal notes",))):
+            out, ctx, e = self.sent("see the Project Bluefin renewal notes", env, items)
+            self.assertNotIn("Bluefin", out)
+            self.assertNotIn("Project", out)
+            self.assertTrue(e.check_cross(ctx), "a denylist term of another identity")
+
+    def test_a_term_inside_a_longer_one_of_your_own_still_counts(self):
+        tmp = Path(tempfile.mkdtemp(prefix="airlock-overlap-"))
+        (tmp / "c.json").write_text(json.dumps({"desktop_notifications": False, "local_model": {"enabled": False}, "identities": {
+            "work": {"denylist": ["Bluefin"]}, "personal": {"denylist": ["the Bluefin renewal"]}}}))
+        e = Engine(config.load(str(tmp / "c.json")), tmp / "home", None, log=lambda m: None)
+        self.addCleanup(e.ledger.close)
+        for identity, other in (("personal", "work"), ("work", "personal")):
+            for _ in range(2):
+                body = {"messages": [{"role": "user", "content": "see the Bluefin renewal"}]}
+                ctx = e.filter_request(body, {"x-airlock-identity": identity})
+                self.assertEqual([h["from"] for h in e.check_cross(ctx)], [other])
+
+    def test_the_host_after_a_url_login_stays_readable(self):
+        out, _, _ = self.sent("postgres://app:pw12345x@db.internal.example:5432/crm")
+        self.assertRegex(out, r"^postgres://app:\[\[PASSWORD_\d+\]\]@db\.internal\.example:5432/crm$")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

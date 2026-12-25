@@ -157,12 +157,43 @@ def log_line(text: str) -> None:
     print(text + "\n", end="", file=sys.stderr, flush=True)
 
 
+def find_program(name: str, windows: bool | None = None) -> str | None:
+    """The full path of a program on your PATH, or None.
+
+    On Windows shutil.which and CreateProcess both look in the current folder first. That is the
+    project you are in, and a claude.cmd or git.exe in it isn't the one you installed. A name with
+    a folder in it (.\\tool) is used as you typed it.
+    """
+    windows = IS_WINDOWS if windows is None else windows
+    if not windows or os.path.dirname(name):
+        return shutil.which(name)
+    exts = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    names = [name] if name.lower().endswith(tuple(e.lower() for e in exts)) else [name + e for e in exts]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        if not os.path.isabs(folder):  # "" and "." are the current folder too
+            continue
+        for n in names:
+            p = os.path.join(folder, n)
+            if os.path.exists(p) and not os.path.isdir(p):
+                return p
+    return None
+
+
+def on_network_share(p: str) -> bool:
+    r"""\\server\share, also written with / or as \??\UNC\server. Opening one signs you in to that server."""
+    return bool(re.match(r"[\\/]{2}|[\\/]\?\?[\\/]", p.strip().strip("\"'")))
+
+
 def git_author() -> list[str]:
     """The name and address git puts on your commits in every repo that doesn't set its own."""
     out = []
+    git = find_program("git")
+    if not git:
+        return out
     for key in ("user.name", "user.email"):
         try:
-            r = subprocess.run(["git", "config", "--global", "--get", key], stdin=subprocess.DEVNULL,
+            r = subprocess.run([git, "config", "--global", "--get", key], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         except (OSError, subprocess.SubprocessError):
             return []
@@ -172,10 +203,12 @@ def git_author() -> list[str]:
 
 
 def resolve_command(cmd: list[str]) -> list[str]:
-    """On Windows `claude` is really claude.cmd or claude.exe: find the real file."""
+    """On Windows `claude` is really claude.cmd or claude.exe: find the real file, on PATH only."""
     if not cmd:
         raise SystemExit("airlock run: no command given (e.g. airlock run -- claude)")
-    found = shutil.which(cmd[0])
+    found = find_program(cmd[0])
+    if not found and IS_WINDOWS and not os.path.dirname(cmd[0]):  # a bare name would be looked up in the current folder
+        raise FileNotFoundError(cmd[0])
     return [found, *cmd[1:]] if found else cmd
 
 
@@ -187,8 +220,10 @@ def launch(cmd: list[str], env: dict, windows: bool | None = None) -> int:
     there we start a child, wait for it, and pass its exit code back.
     """
     windows = IS_WINDOWS if windows is None else windows
-    cmd = resolve_command(cmd)
+    if IS_WINDOWS:  # an npm claude.cmd runs `node`: cmd.exe must not take one from the project folder
+        env = {"NoDefaultCurrentDirectoryInExePath": "1", **env}
     try:
+        cmd = resolve_command(cmd)
         if not windows:
             os.execvpe(cmd[0], cmd, env)
         return subprocess.call(cmd, env=env)
@@ -239,7 +274,8 @@ def notify_command(title: str, body: str, platform: str | None = None) -> tuple[
     if platform.startswith("linux"):
         return ["notify-send", title, body], None
     if platform in ("win32", "cygwin"):
-        exe = shutil.which("powershell") or shutil.which("pwsh") or "powershell"
+        exe = find_program("powershell") or find_program("pwsh") or os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
         return ([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
                  "-Command", _PS_TOAST], {"AIRLOCK_TITLE": title, "AIRLOCK_BODY": body})
     return [], None

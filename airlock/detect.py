@@ -36,6 +36,7 @@ class Span:
     value: str
     source: str  # rule name, "env", "deny:<identity>", "llm", "vault"
     owner: str | None = None  # identity that owns this value, if known
+    parts: tuple["Span", ...] = ()  # finds inside a widened span that count by themselves too
 
     @property
     def length(self) -> int:
@@ -210,6 +211,7 @@ def rule_spans(text: str) -> list[Span]:
     out: list[Span] = []
     # never re-mask our own placeholders (e.g. the digits in [[PHONE_12]])
     held = [m.span() for m in _PLACEHOLDER.finditer(text)]
+    logins: set[int] = set()  # where the password or token in a URL ends: "pw@db.example" isn't an email
     for name, typ, pat, group in _RULES:
         for m in pat.finditer(text):
             value = m.group(group)
@@ -248,8 +250,12 @@ def rule_spans(text: str) -> list[Span]:
                 if not_private(value) or value.split()[-1].lower().strip(".") in _NOT_SURNAME:
                     continue
             elif name == "email":
+                if start + value.index("@") in logins:
+                    continue
                 if value.lower().startswith(("noreply@", "no-reply@", "git@")) or value.lower().endswith(("@example.com", "@example.org", "@users.noreply.github.com")):
                     continue
+            if name in ("url-password", "url-token"):
+                logins.add(end)
             out.append(Span(start, end, typ, value, name))
     for m in re.finditer(_PEM_END, text):  # the rest of a key whose BEGIN line isn't in this text
         lo = max(0, m.start() - 16000)
@@ -403,12 +409,15 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
     out: list[Span] = []
     if not literals:
         return out
-    lower = text.lower()
+    # the same length as the text, so positions fit both: \u0130 is the one letter that lower() makes longer
+    fold = lambda s: s.replace("\u0130", "i").lower()  # noqa: E731
+    lower = fold(text)
     for value, (typ, source, owner) in literals.items():
         if len(value) < 3:
             continue
-        needle = value.lower() if source.startswith("deny") else value
-        hay = lower if source.startswith("deny") else text
+        any_case = source.startswith(("deny", "account"))
+        needle = fold(value) if any_case else value
+        hay = lower if any_case else text
         i = hay.find(needle)
         while i != -1:
             j = i + len(needle)
@@ -419,7 +428,7 @@ def literal_spans(text: str, literals: dict[str, tuple[str, str, str | None]]) -
             ):
                 i = hay.find(needle, i + 1)
                 continue
-            out.append(Span(i, j, typ, text[i:j] if source.startswith("deny") else value, source, owner))
+            out.append(Span(i, j, typ, text[i:j] if any_case else value, source, owner))
             i = hay.find(needle, j)
     return out
 
@@ -495,6 +504,25 @@ def _is_junction(e: os.DirEntry) -> bool:
     return bool(getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0))
 
 
+def _env_forms(raw: str) -> list[str]:
+    """What a program may read from the text after "=": `abc # prod` is `abc` to most, all of it to some.
+
+    Loaders differ, so every reading counts: Node's dotenv ends an unquoted value at any "#", shells and
+    Python's only at one after a space, and a quote after a backslash ends the value in some.
+    """
+    raw = raw.strip()
+    forms = [raw]
+    if raw[:1] in ("\"", "'", "`"):
+        q = raw[0]
+        for m in re.finditer(re.escape(q) + r"\s*#", raw[1:]):
+            forms.append(raw[1:m.start() + 1])
+            if len(forms) > 4:  # a line made to have thousands of these
+                break
+    else:
+        forms += [re.split(r"\s#", raw, maxsplit=1)[0].rstrip(), raw.split("#", 1)[0].rstrip()]
+    return list(dict.fromkeys(v.strip("\"'`") for v in forms))
+
+
 def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
     """Read values from .env style files, in subfolders too. Returns value -> variable name.
 
@@ -513,11 +541,11 @@ def load_env_secrets(paths: list[Path], warn=lambda m: None) -> dict[str, str]:
                     continue
                 k, v = line.split("=", 1)
                 k = k.replace("export ", "").strip()
-                v = v.strip().strip("\"'")
-                if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
-                        and v.lower() not in {"localhost", "development", "production", "staging"}:
-                    if v not in found or env_value_type(v, k) == "SECRET":
-                        found[v] = k
+                for v in _env_forms(v):
+                    if len(v) >= 6 and not _NOT_SECRET_VALUES.match(v) and not v.isdigit() \
+                            and v.lower() not in {"localhost", "development", "production", "staging"}:
+                        if v not in found or env_value_type(v, k) == "SECRET":
+                            found[v] = k
     return found
 
 
@@ -757,13 +785,13 @@ class LocalModel:
 
 
 def resolve(spans: list[Span]) -> list[Span]:
-    """Drop overlaps. Prefer secrets, then longer spans, then earlier ones.
+    """Drop overlaps. Prefer secrets, then longer spans, then those with an owner, then earlier ones.
 
     What is kept never overlaps, so kept spans sorted by (start, end) are sorted by end too,
     and the one kept span that could overlap a new one is found by bisecting the ends. A big
     request has thousands of spans: checking each against all kept ones took seconds.
     """
-    rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.start)  # noqa: E731
+    rank = lambda s: (0 if s.type in SECRET_TYPES else 1, -s.length, s.owner is None, s.start)  # noqa: E731
     chosen: list[Span] = []
     starts: list[tuple[int, int]] = []  # (start, end) of what is kept, sorted
     ends: list[int] = []                # their ends, in the same order
@@ -776,3 +804,31 @@ def resolve(spans: list[Span]) -> list[Span]:
         ends.insert(j, s.end)
         chosen.append(s)
     return sorted(chosen, key=lambda s: s.start)
+
+
+def widen(kept: list[Span], spans: list[Span], text: str) -> list[Span]:
+    """Grow what resolve() kept over every find it overlapped, so no part of a dropped one is sent.
+
+    The email dana@mail.acme.example around a MAIL_DOMAIN from .env becomes one secret, not
+    "dana@" and a placeholder. The result has the type of the kept find, a secret one first,
+    and belongs to the identity that owned any of the finds.
+    """
+    out: list[Span] = []
+    rest = iter(sorted((s for s in spans if s.length > 0), key=lambda s: s.start))
+    s = next(rest, None)
+    chosen = {id(k) for k in kept}
+    while s is not None:
+        group, end = [s], s.end
+        while (s := next(rest, None)) is not None and s.start < end:
+            group.append(s)
+            end = max(end, s.end)
+        start = group[0].start
+        mine = [g for g in group if id(g) in chosen]
+        top = min(mine, key=lambda g: (g.type not in SECRET_TYPES, -g.length, g.owner is None, g.start))
+        owner = top.owner or next((g.owner for g in group if g.owner), None)
+        # also when the kept find covers it all: a term of one identity can stand inside a longer one of another
+        if (top.start, top.end, top.owner) != (start, end, owner) or any(g.owner not in (None, owner) for g in group):
+            parts = {g.value: g for g in reversed(group) if (id(g) in chosen or g.owner) and g.length < end - start}
+            top = Span(start, end, top.type, text[start:end], top.source, owner, tuple(parts.values()))
+        out.append(top)
+    return out

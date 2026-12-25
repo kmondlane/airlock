@@ -30,6 +30,21 @@ _PENDING_DAYS = 30
 _KEY_BYTES = 32
 
 
+def without_added_reminders(text: str) -> str:
+    """A tool result without the reminders at its very end, where Claude Code adds its own. They are the
+    same words in every session. Tags anywhere else are part of the file or page."""
+    start, end = "<system-reminder>", "</system-reminder>"
+    n = len(text)
+    while True:
+        k = n
+        while k and text[k - 1].isspace():
+            k -= 1
+        i = text.rfind(start, 0, k) if text.endswith(end, 0, k) else -1
+        if i < 0:
+            return text[:n]
+        n = i
+
+
 def _key(home: Path) -> bytes:
     kf = home / "key"
     key = osutil.shared_secret(kf, lambda: os.urandom(_KEY_BYTES), lambda b: len(b) >= _KEY_BYTES)
@@ -62,8 +77,9 @@ class Ledger:
     def fp(self, value: str) -> str:
         return hmac.new(self.key, value.strip().lower().encode(), hashlib.sha256).hexdigest()[:24]
 
-    def shingles(self, text: str) -> set[str]:
-        words = _WORD.findall(_LINE_NUMBER.sub("", _REMINDER.sub(" ", text)).lower())
+    def shingles(self, text: str, tool_result: bool = False) -> set[str]:
+        text = without_added_reminders(text) if tool_result else _REMINDER.sub(" ", text)
+        words = _WORD.findall(_LINE_NUMBER.sub("", text).lower())
         out = set()
         for i in range(0, max(0, len(words) - SHINGLE_WORDS + 1)):
             g = " ".join(words[i:i + SHINGLE_WORDS])

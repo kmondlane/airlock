@@ -60,6 +60,35 @@ class Resolve(unittest.TestCase):
         self.assertEqual([(s.start, s.end) for s in got], [(5, 8), (8, 20)])
 
 
+class Widen(unittest.TestCase):
+    def test_every_find_is_covered_and_nothing_else(self):
+        rnd = random.Random(11)
+        text = "".join(chr(97 + i % 26) for i in range(80))
+        for _ in range(2000):
+            spans = []
+            for _ in range(rnd.randint(0, 12)):
+                a = rnd.randint(0, 60)
+                b = a + rnd.choice([1, 2, 3, 5, 8, 13])
+                spans.append(Span(a, b, rnd.choice(["EMAIL", "PERSON", "SECRET"]), text[a:b], "test", rnd.choice([None, None, "work"])))
+            got = detect.widen(detect.resolve(spans), spans, text)
+            self.assertEqual({i for s in got for i in range(s.start, s.end)}, {i for s in spans for i in range(s.start, s.end)})
+            for x, y in zip(got, got[1:]):
+                self.assertLessEqual(x.end, y.start)
+            for g in got:
+                inside = [s for s in spans if g.start <= s.start and s.end <= g.end]
+                self.assertEqual(g.value, text[g.start:g.end])
+                self.assertEqual(g.type == "SECRET", any(s.type == "SECRET" for s in inside))
+                self.assertEqual(g.owner, next((s.owner for s in inside if s.owner), None))
+
+    def test_scales_to_a_big_request(self):
+        text = "x" * 200010
+        spans = [Span(i * 10, i * 10 + 8, "EMAIL", "v", "t") for i in range(20000)]
+        spans += [Span(i * 10 + 5, i * 10 + 9, "PERSON", "v", "t") for i in range(20000)]
+        t0 = time.perf_counter()
+        self.assertEqual(len(detect.widen(detect.resolve(spans), spans, text)), 20000)
+        self.assertLess(time.perf_counter() - t0, 2.0)
+
+
 class BigRequest(unittest.TestCase):
     def test_a_long_session_turn(self):
         """~470 KB of made-up CRM rows with about 3,000 emails, invoices and phone numbers, sent twice.

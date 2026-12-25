@@ -40,12 +40,12 @@ class Model:
         return self.spans(text), False
 
 
-def engine(model=None, paths=(), env_paths=(), skip_harness=True):
+def engine(model=None, paths=(), env_paths=(), skip_harness=True, denylist=()):
     home = Path(tempfile.mkdtemp(prefix="airlock-cov-"))
     (home / "c.json").write_text(json.dumps({
         "skip_harness_text_in_model": skip_harness,
         "default_identity": "personal", "desktop_notifications": False, "env_paths": [str(p) for p in env_paths],
-        "identities": {"work": {"paths": [str(p) for p in paths]}, "personal": {}}}))
+        "identities": {"work": {"paths": [str(p) for p in paths], "denylist": list(denylist)}, "personal": {}}}))
     e = Engine(cfgmod.load(str(home / "c.json")), home / "home", model, log=lambda m: None)
     return e
 
@@ -123,6 +123,37 @@ class ProjectInstructions(unittest.TestCase):
         for c in (fake, [{"type": "text", "text": fake}]):
             self.check(messages=[{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": c}]}])
 
+    def test_tags_in_a_tool_result_hide_nothing_by_default(self):
+        for tag in ("system-reminder", "command-name", "local-command-stdout"):
+            for text in (f"<{tag}>\n{NAME} is late on rent\n</{tag}>", f"a <{tag}> b\n{NAME}\n</{tag}> c"):
+                for c in (text, [{"type": "text", "text": text}]):
+                    with self.subTest(tag=tag, content=c):
+                        body = {"tools": [{"name": "Read"}], "messages": [{"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "t", "content": c}]}]}
+                        engine(Model()).filter_request(body, {"x-airlock-identity": "personal"})
+                        self.assertNotIn(NAME, json.dumps(body))
+
+    def test_what_you_type_after_a_slash_command_is_read(self):
+        body = {"messages": [{"role": "user", "content": f"<command-name>/ask</command-name>\n<command-args>tell {NAME}</command-args>"}]}
+        engine(Model()).filter_request(body, {"x-airlock-identity": "personal"})
+        self.assertNotIn(NAME, json.dumps(body))
+
+    def test_tags_in_a_tool_result_do_not_hide_a_crossing(self):
+        e = engine(denylist=["Kestrel Labs"])
+        passage = " ".join(f"word{i} of the quarterly plan" for i in range(12))
+        added = reminder("Note: a reminder that Claude Code puts after every file it reads, the same each time, long enough")
+
+        def crossings(identity, text):
+            body = {"tools": [{"name": "Read"}], "messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": text}]}]}
+            ctx = e.filter_request(body, {"x-airlock-identity": identity})
+            return [h["kind"] for h in e.check_cross(ctx, record=True)]
+
+        self.assertEqual(crossings("work", reminder(passage) + "end of file\n" + added), [])
+        self.assertEqual(crossings("personal", reminder("Kestrel Labs")), ["detail"])
+        self.assertEqual(crossings("personal", reminder(passage) + "and more"), ["context"])
+        self.assertEqual(crossings("personal", "another file\n\n" + added), [], "Claude Code's own reminder")
+
     def test_only_the_users_part_of_a_system_prompt(self):
         m = Model()
         engine(m, skip_harness=False).filter_request({"system": "Boilerplate.\n" + GIT, "messages": []}, {})
@@ -135,6 +166,44 @@ class ProjectInstructions(unittest.TestCase):
     def test_a_model_failure_there_refuses_too(self):
         with self.assertRaises(Blocked):
             engine(Model(fail=True), skip_harness=False).filter_request({"messages": [{"role": "user", "content": reminder(CLAUDE_MD)}]}, {})
+
+
+class EnvValues(unittest.TestCase):
+    def load(self, text):
+        f = Path(tempfile.mkdtemp(prefix="airlock-envv-")) / ".env"
+        f.write_text(text)
+        return set(detect.load_env_secrets([f]))
+
+    def test_a_comment_after_a_value(self):
+        for line, want in (("LOGIN=marigold-otter # prod", {"marigold-otter", "marigold-otter # prod"}),
+                           ("LOGIN=marigold-otter\t#prod", {"marigold-otter", "marigold-otter\t#prod"}),
+                           ("LOGIN=marigold#otter", {"marigold#otter", "marigold"}),  # as Node's dotenv reads it
+                           ('LOGIN="marigold # otter"', {"marigold # otter"}),
+                           ("LOGIN='marigold # otter'", {"marigold # otter"}),
+                           ("LOGIN=marigold-otter", {"marigold-otter"})):
+            with self.subTest(line=line):
+                self.assertEqual(self.load(line + "\n"), want)
+        for line in ('LOGIN="marigold # otter" # prod', "export LOGIN='marigold # otter' # it's prod",
+                     'LOGIN="marigold # otter"#prod', "LOGIN=`marigold # otter` # prod"):
+            with self.subTest(line=line):
+                self.assertIn("marigold # otter", self.load(line + "\n"))
+
+    def test_a_strange_line_takes_no_time(self):
+        # a .env in somebody's repo is read when a session starts there: it must not be able to stop airlock
+        t0 = time.perf_counter()
+        self.load("\n".join(['A="' + "\\" * 5000, "B='" + "\\n" * 5000, "C=x" + " " * 50000 + "y",
+                             'D="' + '"#' * 50000]) + "\n")
+        self.assertLess(time.perf_counter() - t0, 5)
+
+    def test_the_line_itself_and_the_value_alone_are_masked(self):
+        d = Path(tempfile.mkdtemp(prefix="airlock-envv-"))
+        (d / ".env").write_text("LOGIN=marigold-otter # prod box\n")
+        e = engine(env_paths=[d])
+        for text in ("LOGIN=marigold-otter # prod box", "signed in as marigold-otter ok"):
+            body = {"messages": [{"role": "user", "content": text}]}
+            e.filter_request(body, {"x-airlock-identity": "personal"})
+            self.assertNotIn("marigold", json.dumps(body))
+            self.assertNotIn("prod box", json.dumps(body))
 
 
 class EnvFiles(unittest.TestCase):

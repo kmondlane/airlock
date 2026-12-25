@@ -110,7 +110,9 @@ working in, else `default_identity`. A name that isn't configured is refused, ne
 and only records what airlock *would* have masked or blocked. Use it for a few days on real
 work, check `airlock report` or the dashboard, fix false positives, then drop `--monitor`
 (or set `"mode": "monitor"` / `"enforce"` in config.json). `airlock doctor` warns while
-monitor mode is on, because nothing is protected in it.
+monitor mode is on, because nothing is protected in it, and `airlock run` without `--monitor`
+won't start a session on a proxy in monitor mode, whoever set it. A proxy that is already running
+keeps the mode it started with: stop it after you change the config.
 
 ### False positives: the allow list
 
@@ -147,7 +149,7 @@ stops airlock with the reason, and `airlock doctor` reports it.
    Google, GitLab, npm, PyPI, Hugging Face, SendGrid, DigitalOcean, Shopify, Notion and others;
    webhook secrets; JWTs; `Authorization` headers; private keys, even cut off; passwords and tokens
    in URLs, in `password=` style assignments and in "my password is ..." (checked to look like one); emails, phones, SSNs, Luhn-valid card numbers, IPs, your username in home
-   paths; every value in your `.env` files, subfolders included (the configured folders, the one airlock
+   paths; every value of 6 characters or more in your `.env` files, except plain numbers, subfolders included (the configured folders, the one airlock
    starts in, and the one each session works in); your denylist terms and account emails.
 2. **Local model** (Ollama on localhost, cached per chunk): names of people and companies,
    addresses, account numbers, anything else confidential the rules can't know about.
@@ -155,7 +157,8 @@ stops airlock with the reason, and `airlock doctor` reports it.
    Down, slow or malformed → the request is refused (`--fail-open` to override).
    Small models often answer "unsure" about plain text; that is recorded and the request goes on with
    what the rules found. Set `"on_model_unsure": "block"` in config.json to refuse those instead.
-   Claude Code's own text (its system prompt and `<system-reminder>` blocks) gets the rules only. Set
+   Claude Code's own text (its system prompt and `<system-reminder>` blocks) gets the rules only; tool
+   results are read whole, whatever tags are in them. Set
    `"skip_harness_text_in_model": false` to have the model also read your part of it: `CLAUDE.md`,
    rules, memory and recent commits. That adds about 10 to 30 seconds to the first request, then it is cached.
    A model on this machine is always called directly, never through `HTTP_PROXY`.

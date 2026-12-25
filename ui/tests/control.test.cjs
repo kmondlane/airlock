@@ -76,6 +76,22 @@ test("another program also took the port", async () => {
   await survives();
 });
 
+test("a program that only says it is airlock is not shown the token", async () => {
+  const port = await freePort();
+  fs.writeFileSync(path.join(home, "token"), "t".repeat(64));
+  cleanup.push(() => fs.rmSync(path.join(home, "token"), { force: true }));
+  /** @type {http.IncomingHttpHeaders[]} */
+  const got = [];
+  await listen(port, (req, res) => {
+    got.push(req.headers);
+    res.end(JSON.stringify({ airlock: true, instance: "x", pid: bystander.pid, proof: "0".repeat(64) }));
+  });
+  fs.writeFileSync(state, JSON.stringify({ port, upstream: UPSTREAM, startedAt: 1, instance: "x" }));
+  assert.equal((await proxyStatus(port)).managed, false);
+  assert.ok(got.length > 0);
+  assert.ok(got.every((h) => h["x-airlock-token"] === undefined));
+});
+
 test("start and stop the real proxy, whatever process id was saved", async () => {
   const port = await freePort();
   cleanup.push(() => stopProxy().catch(() => undefined));

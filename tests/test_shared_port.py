@@ -444,6 +444,22 @@ class Settings(Shared):
         self.assert_gone()
 
 
+class ProjectFolder(Shared):
+    def test_no_file_of_the_project_is_run(self):
+        """Both processes that start a proxy leave the folder of the session out of Python's search."""
+        from airlock import __main__ as airlock_main
+        ran, repo = self.tmp / "ran", self.tmp / "repo"
+        (repo / "airlock").mkdir(parents=True)
+        for f in ("argparse.py", "hmac.py", "airlock/__init__.py", "airlock/__main__.py"):
+            (repo / f).write_text(f"open({str(ran)!r}, 'a').write(__file__)\n", encoding="utf-8")
+        p = subprocess.run([sys.executable, "-I", "-c", airlock_main._ISOLATED, str(ROOT), "run", "--port", str(self.port), "--",
+                            sys.executable, "-I", "-c", "print('session')"], cwd=repo, stdin=subprocess.DEVNULL,
+                           env=dict(self.env, PYTHONPATH=os.pathsep.join([str(ROOT), ""])), capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "session"), p.stderr)
+        self.assertFalse(ran.exists(), "a file of the project was run")
+
+
 class OwnServe(Shared):
     """`airlock serve` in a terminal is yours: it takes any session and stops when you stop it."""
 
@@ -459,7 +475,7 @@ class OwnServe(Shared):
         self.serve()
         s = self.open()
         self.works(s)
-        self.assertNotIn("airlock:", s.err)
+        self.assertNotIn("settings", s.err)
         s.close()
         time.sleep(1.5)
         self.assertTrue(listening(self.port))
@@ -470,7 +486,8 @@ class OwnServe(Shared):
         p.kill()
         p.wait(30)
         self.serve("--monitor")
-        self.assertIn("monitor mode", self.open().err)
+        self.assertIn("MONITOR mode", self.refused())  # protection is never off without the user asking
+        self.assertIn("MONITOR mode", self.open("--monitor").err)
 
     def test_a_monitor_run_after_it_does_not_take_over_its_sessions(self):
         p = self.serve()

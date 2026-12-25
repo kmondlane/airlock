@@ -92,7 +92,7 @@ crossing too. A running proxy picks up both changes on its next request. Undo wi
 ```sh
 bin/airlock --config demo/airlock.config.json serve --monitor --upstream http://127.0.0.1:9000
 ```
-Repeat beat 4's paste: it goes through, unchanged (check the capture), and terminal 2 says
+Repeat beat 4's paste in a session started with `run --monitor --identity personal`: it goes through, unchanged (check the capture), and terminal 2 says
 `MONITOR ... WOULD BLOCK`. `bin/airlock report` counts what would have been blocked.
 
 ## Beat 8: the dashboard

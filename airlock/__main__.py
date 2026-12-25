@@ -116,6 +116,17 @@ def _listening(port: int) -> bool:
         return False
 
 
+# Runs airlock from the folder given as the first argument. `python -m airlock` would look for modules in
+# the current folder first, which is whatever project you are in. With -I only that folder and Python's own
+# are searched. bin/airlock and bin/airlock.cmd do the same.
+_ISOLATED = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+             "from airlock.__main__ import main; sys.exit(main())")
+
+
+def _isolated() -> list[str]:
+    return [sys.executable, "-I", "-X", "utf8", "-c", _ISOLATED, str(Path(__file__).resolve().parent.parent)]
+
+
 def _start_proxy(args):
     """Start a proxy for this session and the ones that join it later on the same port.
 
@@ -125,11 +136,9 @@ def _start_proxy(args):
     """
     import subprocess
     cfgmod.HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
-    pkg_parent = str(Path(__file__).resolve().parent.parent)
     env = dict(os.environ, AIRLOCK_HOME=str(cfgmod.HOME.resolve()))
-    env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     config = ["--config", str(Path(args.config).expanduser().resolve())] if args.config else []
-    rc = subprocess.call([sys.executable, "-m", "airlock", *config, "serve", "--port", str(args.port),
+    rc = subprocess.call([*_isolated(), *config, "serve", "--port", str(args.port),
                           "--for-run", str(os.getpid()), *(["--monitor"] if args.monitor else []), "--detach"],
                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     if rc:
@@ -140,7 +149,7 @@ def _detach_proxy(args):
     """The helper: start this same `airlock serve` on its own, and return once it listens."""
     import subprocess
     log_path = cfgmod.HOME / "serve.log"
-    cmd = [sys.executable, "-m", "airlock", *(a for a in sys.argv[1:] if a != "--detach")]
+    cmd = [*_isolated(), *(a for a in sys.argv[1:] if a != "--detach")]
     with osutil.open_append(log_path) as log:  # shared with every other session's proxy
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 **osutil.detached())
@@ -219,6 +228,14 @@ def cmd_run(args):
         if proxy["for_runs"]:  # another session's: nobody chose it for this one
             sys.exit(f"airlock: {how}. Another session started it, so this one wasn't started. Give this one a port "
                      f"of its own (airlock run --port N), or close the sessions on port {args.port} first.")
+    if proxy["mode"] != "enforce" and not args.monitor:  # whoever started it, and also when the config says so
+        sys.exit(f"airlock: the proxy on port {args.port} is in MONITOR mode: requests go out unchanged and nothing is "
+                 "masked. Nothing was started. To be protected, set \"mode\": \"enforce\" in config.json if it says "
+                 "monitor there, stop that proxy if it is still running, and try again. To go on without "
+                 "protection: airlock run --monitor")
+    for note in proxy["notes"]:
+        print(note, file=sys.stderr, flush=True)
+    if proxy["settings"] != settings:
         print(f"airlock: {how}. This session uses it as it is; restart it to change that, or pick another port "
               "(airlock run --port N)", file=sys.stderr, flush=True)
     keep.append(f"x-airlock-token: {token}")

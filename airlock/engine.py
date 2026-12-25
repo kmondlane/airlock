@@ -149,6 +149,11 @@ _SCHEMA_BY_NAME = {"properties", "patternProperties", "$defs", "definitions", "d
 _SCHEMA_VALUES = {"enum", "const", "default", "examples", "example", "input_examples"}
 
 
+def _harness_blocks(text: str) -> list[tuple[int, int]]:
+    """Claude Code's own blocks in a message. What you typed after a slash command isn't one."""
+    return [m.span() for m in _HARNESS.finditer(text) if m.group(1) != "command-args"]
+
+
 def _blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)  # same length, so positions stay right
 
@@ -244,7 +249,7 @@ class Ctx:
     identity: str
     vault: Vault = field(default_factory=Vault)
     findings: dict[str, Finding] = field(default_factory=dict)
-    texts_for_shingles: list[str] = field(default_factory=list)
+    texts_for_shingles: list[tuple[str, bool]] = field(default_factory=list)  # text, is it a tool result?
     images_dropped: int = 0
     llm_used: bool = False      # the local model answered for at least part of the request
     llm_status: str = "off"     # off | ok | unsure | failed (worst seen across the request)
@@ -335,7 +340,7 @@ class Engine:
         """The .env files of the folder a session works in, which may not be in the config.
 
         from_run: `airlock run` named the folder, not the text of a request."""
-        if not cwd or (cwd.startswith(("\\\\", "//")) and not from_run):  # never reach out to a network share
+        if not cwd or (osutil.on_network_share(cwd) and not from_run):  # never reach out to one
             return
         folder = Path(osutil.norm_path(cwd) if osutil.IS_WINDOWS else cwd)
         with self._env_lock:  # the session's other requests wait until the values are known
@@ -370,7 +375,7 @@ class Engine:
                                   ctx)
         if self.allow:
             sp = [x for x in sp if not self._allowed(x)]
-        return detect.resolve(sp)
+        return detect.widen(detect.resolve(sp), sp, text)
 
     @staticmethod
     def _user_echoes(text: str, sp: list[detect.Span]) -> list[detect.Span]:
@@ -387,20 +392,27 @@ class Engine:
                 out.append(detect.Span(m.start(), m.end(), "USER", m.group(0), "home-user-echo"))
         return out
 
-    def redact(self, text: str, ctx: Ctx, use_llm: bool = False, shingle: bool = False, part=None) -> str:
-        """part: chat_part or system_part, to keep Claude Code's own text from the local model."""
+    def redact(self, text: str, ctx: Ctx, use_llm: bool = False, shingle: bool = False, part=None,
+               tool_result: bool = False) -> str:
+        """part: chat_part or system_part, to keep Claude Code's own text from the local model.
+        tool_result: text from a file, page or command. It can hold made-up tags, so all of it is checked."""
         if not text:
             return text
         # values seen only inside harness blocks (<system-reminder> with the account
         # email, and so on) are boilerplate, like the system prompt: not shared context
-        harness = [] if ctx.in_system else [m.span() for m in _HARNESS.finditer(text)]
+        blocks = [] if tool_result else _harness_blocks(text)
+        harness = [] if ctx.in_system else blocks
         if shingle:
-            ctx.texts_for_shingles.append(text)
+            ctx.texts_for_shingles.append((text, tool_result))
         if not use_llm or self.lm is None:
             for_model = ""
         elif self.cfg.raw.get("skip_harness_text_in_model", True):
             # Claude Code's own text (system prompt, <system-reminder> blocks) gets the rules, not the slow model
-            for_model = "" if part is system_part else _HARNESS.sub(lambda m: " " * len(m.group(0)), text)
+            keep, pos = [], 0
+            for a, b in blocks:
+                keep += [text[pos:a], " " * (b - a)]
+                pos = b
+            for_model = "" if part is system_part else "".join(keep) + text[pos:]
         else:  # your part of it too: CLAUDE.md, rules, memory, commits
             for_model = part(text) if part else text
         spans = self.spans(text, for_model, ctx)
@@ -413,13 +425,16 @@ class Engine:
             typ = self.known.setdefault(s.value, s.type)
             out.append(ctx.vault.placeholder(s.value, typ))
             pos = s.end
-            owner = s.owner or (self.static.get(s.value, (None, None, None))[2])
-            key = s.value.lower()
-            if key not in ctx.findings or (owner and not ctx.findings[key].owner):
-                prev_cross = ctx.findings[key].cross if key in ctx.findings else False
-                ctx.findings[key] = Finding(s.value, typ, s.source, owner, prev_cross)
-            if not ctx.in_system and not any(a <= s.start and s.end <= b for a, b in harness):
-                ctx.findings[key].cross = True
+            for f in (s, *s.parts):
+                if f is not s:
+                    typ = self.known.setdefault(f.value, f.type)
+                owner = f.owner or (self.static.get(f.value, (None, None, None))[2])
+                key = f.value.lower()
+                if key not in ctx.findings or (owner and not ctx.findings[key].owner):
+                    prev_cross = ctx.findings[key].cross if key in ctx.findings else False
+                    ctx.findings[key] = Finding(f.value, typ, f.source, owner, prev_cross)
+                if not ctx.in_system and not any(a <= f.start and f.end <= b for a, b in harness):
+                    ctx.findings[key].cross = True
         out.append(text[pos:])
         return "".join(out)
 
@@ -515,14 +530,14 @@ class Engine:
             # a file or web page can contain a made-up <system-reminder>: tool results are read whole
             part = None if in_result else system_part if role == "system" else chat_part
             b["text"] = self.redact(b.get("text", ""), ctx, use_llm=(role != "assistant"), shingle=(role == "user"),
-                                    part=part)
+                                    part=part, tool_result=in_result)
         elif t == "tool_result":
             c = b.get("content")
             why = ctx.refused.get(b["tool_use_id"]) if isinstance(b.get("tool_use_id"), str) else None
             if why and b.get("is_error"):  # airlock's own fixed words: nothing in them to mask
                 b["content"] = why
             elif isinstance(c, str):
-                b["content"] = self.redact(c, ctx, use_llm=True, shingle=True)
+                b["content"] = self.redact(c, ctx, use_llm=True, shingle=True, tool_result=True)
             elif isinstance(c, list):
                 b["content"] = [self._block_in(x, ctx, role, in_result=True) for x in c if isinstance(x, dict)]
         elif t in ("tool_use", "server_tool_use"):
@@ -544,8 +559,9 @@ class Engine:
 
         def value(s: str) -> str:
             out = self.redact(s, ctx)
-            if out != s:
-                offered.update(m.group(0) for m in PLACEHOLDER.finditer(out))
+            if out != s:  # a placeholder that was already there isn't a value the tool knows
+                offered.update({m.group(0) for m in PLACEHOLDER.finditer(out)}
+                               - {m.group(0) for m in PLACEHOLDER.finditer(s)})
             return out
 
         def schema(o):
@@ -668,8 +684,8 @@ class Engine:
                              "detail": f"{f.type} '{preview(f.value, f.type)}' belongs to {other}" + (f" (id {fix})" if fix else "")})
             ctx.pending_entities.append((fp, f.type))
         hs = set()
-        for t in ctx.texts_for_shingles:
-            hs |= self.ledger.shingles(t)
+        for t, tool_result in ctx.texts_for_shingles:
+            hs |= self.ledger.shingles(t, tool_result)
         common = set()
         for t in ctx.common_texts:
             common |= self.ledger.shingles(t)
