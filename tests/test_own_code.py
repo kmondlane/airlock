@@ -6,11 +6,14 @@ The project has a package called airlock and files named like Python's own modul
 an empty entry, which means the current folder. They are stand-ins that only note that they were run.
 To also check an installed airlock: AIRLOCK_COMMAND=/path/to/airlock python3 tests/test_own_code.py
 """
+import ast
+import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 from pathlib import Path
@@ -126,6 +129,19 @@ class Stops:
                 self.assertNotIn("Traceback", p.stderr)
                 self.assertFalse(listening(self.port))
 
+    def test_pythons_own_folders_may_be_on_python_path(self):
+        """Old advice for Windows puts them there. The project behind or before them is still left out."""
+        note = self.tmp / "note.txt"
+        note.write_text(f"my key is {SECRET}\n")
+        own = [sysconfig.get_path("stdlib"), os.path.dirname(importlib.util.find_spec("_sqlite3").origin)]
+        for path in (own, [*own, ""], ["", *own], [str(self.project), *own]):
+            with self.subTest(path=path):
+                self.env["PYTHONPATH"] = self.first + os.pathsep.join(path)
+                p = self.airlock("scan", "--no-llm", note)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("1 private values masked", p.stdout)
+                self.only_airlock()
+
 
 class Checkout(Checks, Project):
     """bin/airlock and bin/airlock.cmd."""
@@ -196,6 +212,18 @@ class BrokenInstall(Project):
         self.assertEqual((p.returncode, p.stdout), (1, ""))
         self.assertIn("nothing was started", p.stderr)
         self.assertNotIn("Traceback", p.stderr)
+
+
+class OlderPython(unittest.TestCase):
+    def test_gets_as_far_as_doctors_message(self):
+        """doctor says which Python airlock needs. What is loaded before that must not need it already:
+        `X | None` in a signature is an error before 3.10, unless it is in quotes."""
+        for f in ("airlock_start.py", "airlock/own_code.py", "airlock/__main__.py"):
+            for node in ast.walk(ast.parse((ROOT / f).read_text(encoding="utf-8"))):
+                for part in ("annotation", "returns"):
+                    if getattr(node, part, None) is not None:
+                        ored = [n for n in ast.walk(getattr(node, part)) if isinstance(n, ast.BinOp)]
+                        self.assertEqual(ored, [], f"{f}, line {node.lineno}")
 
 
 if __name__ == "__main__":

@@ -164,7 +164,7 @@ def _detach_proxy(args):
     sys.exit(f"airlock: the proxy didn't start on port {args.port}.\n{tail}")
 
 
-def _join_proxy(args, token: str, identity: str | None, settings: str) -> dict:
+def _join_proxy(args, token: str, identity: "str | None", settings: str) -> dict:
     """Get this session a proxy on its port: the one that is there, or a new one."""
     from .proxy import Refused, preflight
     deadline = time.time() + 15

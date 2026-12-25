@@ -1,20 +1,29 @@
 """Makes sure that what runs is airlock's code and Python's own, not a file of the project you are in.
 
 This runs before airlock imports anything else, so it uses only `os` and `sys`, which Python has always
-loaded by then. (`from __future__ import ...` would load a file too.)
+loaded by then. (`from __future__ import ...` would load a file too, so the types are in quotes for older Pythons.)
 """
 import os
 import sys
 
 
-def _real(folder: str) -> str | None:
+def _real(folder: str) -> "str | None":
     try:
         return os.path.normcase(os.path.realpath(folder))  # "" is the current folder
     except OSError:  # which can be gone
         return None
 
 
-def leave_out_the_project(searched: list[str]) -> None:
+def _standard_library() -> "list[str]":
+    """Where Python keeps its own modules. Worked out from where Python is, not from what it searches."""
+    if os.name == "nt":  # not base_prefix itself: a conda environment can be the project's own folder
+        return [os.path.join(sys.base_prefix, "Lib"), os.path.join(sys.base_prefix, "DLLs")]
+    name = "python%d.%d%s" % (*sys.version_info[:2], "t" if "t" in sys.abiflags else "")
+    return [os.path.join(sys.base_prefix, sys.platlibdir, name),
+            os.path.join(sys.base_exec_prefix, sys.platlibdir, name, "lib-dynload")]
+
+
+def leave_out_the_project(searched: "list[str]") -> None:
     """Search modules in `searched`, but not in the current folder or the folders on PYTHONPATH.
 
     airlock needs nothing but Python's standard library, so nothing it uses can be there. Your PYTHONPATH
@@ -26,6 +35,7 @@ def leave_out_the_project(searched: list[str]) -> None:
         return
     outside = {_real(p) for p in ("", *os.environ.get("PYTHONPATH", "").split(os.pathsep))}
     outside.discard(_real(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # airlock is there
+    outside -= {_real(p) for p in _standard_library()}  # some people have these on PYTHONPATH, on Windows above all
     for name, module in list(sys.modules.items()):
         file = getattr(module, "__file__", None)
         if not file or "." in name or name == "__main__":
