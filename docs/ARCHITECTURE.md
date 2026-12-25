@@ -16,6 +16,7 @@ is in `airlock/`, uses only the Python standard library, and runs on your machin
 | `detect.py` | Finding private values: regex rules, `.env` loading, table columns, custom rules, the local model (`LocalModel`), and `resolve()`, which keeps one span where several overlap. |
 | `narrow.py` | Cutting what the local model listed down to the private part of it. It shows a word only when the word is on a fixed list (in the file, and `data/common_words.txt` for lower-case words in a sentence listed as a person or company); if anything else would show, the whole item is masked. |
 | `ledger.py` | `~/.airlock/ledger.db` (SQLite): keyed hashes of what each identity has seen, your `allow-crossing` exceptions and the crossing events. Also appends to `~/.airlock/audit.jsonl`. |
+| `routes.py` | Keeps a session on the proxy: finds the settings that would lead Claude Code elsewhere, pins the address with `--settings`, and says so when a session ends without a request. |
 | `osutil.py` | Everything that differs between macOS, Linux and Windows: paths, launching the wrapped command, desktop notifications, the console, and files several airlocks share. |
 | `ask.py` | `airlock ask`, the strict mode where only a generic question goes to the cloud. |
 | `admin.py` | `airlock init` and `airlock doctor`. |
@@ -59,6 +60,18 @@ If they differ it stops when the proxy is another session's, and says so when it
 serve`. A session on a shared proxy repeats its settings in `x-airlock-settings` with each request. So
 if that proxy dies and another takes the port, say one in monitor mode, the open session is refused, not
 sent on unfiltered.
+
+**By no other road.** `ANTHROPIC_BASE_URL` alone doesn't hold Claude Code to the proxy. A provider switch
+(`CLAUDE_CODE_USE_BEDROCK` and five more) or an `env` entry in a settings file wins over it, and Claude Code reads
+those files again while it runs. `routes.find` looks for them in the environment and in the user's, the project's and
+the managed settings, and `run` stops if there is one. `routes.pin` then passes a settings file with
+`--settings`, which wins over all but managed settings: the proxy's address, the switches emptied, `NO_PROXY`
+for this computer (or an `HTTPS_PROXY` would get the unmasked request first) and `/feedback` off. The file is
+in `~/.airlock/claude-settings/`, readable by you only and named after its content. If you gave `--settings` of your
+own, they are in it, and it stays there until you delete it. The token isn't in it. A command that only starts Claude Code
+somewhere inside, such as a script, can't be pinned: it gets the check. `routes.watch` covers what those
+two can't know: the proxy leaves a mark in `~/.airlock/runs/` at a session's request, and if there is none when the
+session ends, `run` warns.
 
 **In which folder.** `run` also names the folder it was started in, in `x-airlock-folder`. The proxy reads
 that folder's `.env` files before it filters the session's first request. Claude Code names its folder too,
