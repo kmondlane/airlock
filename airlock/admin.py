@@ -185,10 +185,11 @@ def check_secrets() -> list[tuple[str, str]]:
     return out
 
 
-def check_model(cfg) -> list[tuple[str, str]]:
+def check_model(cfg, rules_only: bool = False) -> list[tuple[str, str]]:
     lm = (cfg.local_model if cfg else cfgmod.DEFAULT_CONFIG["local_model"])
-    if not lm.get("enabled"):
-        return [(WARN, "local model is off; only the rules run (names in free text may get through)")]
+    if rules_only or not lm.get("enabled"):
+        return [(WARN, f"rules only, the local model is off. {cfgmod.RULES_ONLY}")]
+    without = "To go without it, use `airlock run --rules-only`, which doesn't look for names"
     base, want = _ollama_base(lm["url"]), lm["model"]
     try:
         tags = _get_json(base + "/api/tags")
@@ -196,11 +197,11 @@ def check_model(cfg) -> list[tuple[str, str]]:
         fail_closed = cfg.fail_closed if cfg else True
         what = "every request will be refused" if fail_closed else "requests go out with rules only"
         return [(FAIL, f"local model server not reachable at {base} ({type(e).__name__}); {what}. "
-                       f"Start Ollama (`ollama serve` or the Ollama app), then `ollama pull {want}`")]
+                       f"Start Ollama (`ollama serve` or the Ollama app), then `ollama pull {want}`. {without}")]
     names = {m.get("name", "") for m in tags.get("models", [])} | {m.get("model", "") for m in tags.get("models", [])}
     if want in names or f"{want}:latest" in names:
         return [(OK, f"local model {want} at {base}")]
-    return [(FAIL, f"Ollama is running but {want} isn't pulled. Run: ollama pull {want}")]
+    return [(FAIL, f"Ollama is running but {want} isn't pulled. Run: ollama pull {want}. {without}")]
 
 
 def check_proxy(port: int) -> tuple[str, str]:
@@ -217,11 +218,13 @@ def check_proxy(port: int) -> tuple[str, str]:
     if info.get("app") != "airlock":
         return FAIL, f"something else is using port {port}; stop it or pick another port with --port"
     mode = "fail closed" if info.get("fail_closed") else "FAIL OPEN"
-    model = info.get("local_model") or "rules only"
     if info.get("mode") == "monitor":
         return WARN, (f"proxy {info.get('version')} running on port {port} in MONITOR mode: "
                       "nothing is masked, only logged")
-    return OK, f"proxy {info.get('version')} running on port {port} ({model}, {mode})"
+    if not info.get("local_model"):
+        return WARN, (f"proxy {info.get('version')} running on port {port} with RULES ONLY ({mode}): "
+                      "names and other personal details aren't looked for")
+    return OK, f"proxy {info.get('version')} running on port {port} ({info['local_model']}, {mode})"
 
 
 def check_claude() -> tuple[str, str]:
@@ -245,12 +248,12 @@ def check_routes(port: int) -> list[tuple[str, str]]:
         (OK, "nothing in this terminal or in Claude Code's settings takes a session started here past airlock")]
 
 
-def run_doctor(config_path: str | None, port: int = 8787, as_json: bool = False) -> int:
+def run_doctor(config_path: str | None, port: int = 8787, as_json: bool = False, rules_only: bool = False) -> int:
     results: list[tuple[str, str]] = [(OK, f"airlock {__version__}"), check_python(), check_home()]
     results += check_secrets()
     cfg_results, cfg = check_config(config_path)
     results += cfg_results
-    results += check_model(cfg)
+    results += check_model(cfg, rules_only)
     results.append(check_proxy(port))
     results.append(check_claude())
     results += check_routes(port)
@@ -265,4 +268,4 @@ def run_doctor(config_path: str | None, port: int = 8787, as_json: bool = False)
 
 
 def cmd_doctor(args) -> int:
-    return run_doctor(args.config, args.port, args.json)
+    return run_doctor(args.config, args.port, args.json, args.rules_only)

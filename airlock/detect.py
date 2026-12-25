@@ -573,7 +573,8 @@ def model_failure(e: BaseException, url: str, model: str, timeout: float) -> Loc
                                "Check the Ollama app or `ollama serve` for errors, or run with --fail-open.")
     if isinstance(reason, ConnectionRefusedError):
         return LocalModelError(f"local model not running: nothing is answering at {where}",
-                               "Start Ollama (the Ollama app, or `ollama serve`), or run with --fail-open.")
+                               "Start Ollama (the Ollama app, or `ollama serve`). To go without it, start the session with "
+                               "`airlock run --rules-only`, which doesn't look for names.")
     if isinstance(reason, (TimeoutError, socket.timeout)):
         return LocalModelError(f"local model {model} gave no answer within {timeout:g} seconds",
                                "It may still be loading after a restart: try again. A smaller model answers faster, "

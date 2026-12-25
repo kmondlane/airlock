@@ -47,7 +47,11 @@ test("model not downloaded: offers the pull command and says what happens meanwh
 });
 
 test("model off, loaded and ready", () => {
-  assert.equal(modelState({ ...base, enabled: false, up: false }).state, "Off");
+  const off = modelState({ ...base, enabled: false, up: false });
+  assert.equal(off.state, "Off");
+  assert.equal(off.tone, "warn");
+  assert.match(off.short, /names not looked for/);
+  assert.match(off.note, /names, addresses and personal details aren't looked for/);
   assert.equal(modelState({ ...base, loaded: true }).tone, "ok");
   assert.equal(modelState(base).state, "Ready");
   assert.equal(modelState(base).command, null);

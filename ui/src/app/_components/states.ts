@@ -34,8 +34,8 @@ export function modelState(m: ModelInput): ModelState {
     return {
       tone: "warn",
       state: "Off",
-      short: "off (rules only)",
-      note: "Rules only. Names and other context the rules can't know are not caught.",
+      short: "off, names not looked for",
+      note: "Rules only: keys, passwords, emails, .env values and the names you listed. Other names, addresses and personal details aren't looked for, so they can go out.",
       command: null,
     };
   if (!m.up)

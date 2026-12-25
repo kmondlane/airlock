@@ -15,6 +15,10 @@ from .osutil import norm_path, on_network_share, path_within
 
 HOME = Path(os.environ.get("AIRLOCK_HOME", "~/.airlock")).expanduser()
 
+# what it means that the local model doesn't take part: the same words at the start, in doctor and on the dashboard
+RULES_ONLY = ("airlock looks for keys, passwords, emails, .env values and the names you listed. It doesn't look for other "
+              "names of people or companies, street addresses or other personal details, so those can go out")
+
 DEFAULT_CONFIG = {
     "default_identity": "personal",
     "identities": {

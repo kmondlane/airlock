@@ -57,7 +57,8 @@ serve` stops when you stop it.
 where it sends the result: the config (without the allow list and custom rules, which are re-read),
 the mode, the local model, the API address and the version. `run` compares its own with the proxy's.
 If they differ it stops when the proxy is another session's, and says so when it is your own `airlock
-serve`. A session on a shared proxy repeats its settings in `x-airlock-settings` with each request. So
+serve`. A `run --rules-only` session and one with the local model have different settings, so they never
+share a proxy that `run` started. A session on a shared proxy repeats its settings in `x-airlock-settings` with each request. So
 if that proxy dies and another takes the port, say one in monitor mode, the open session is refused, not
 sent on unfiltered.
 
