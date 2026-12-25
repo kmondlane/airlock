@@ -1,10 +1,12 @@
 """Config: identities (work, personal, ...), the local model, and policies."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -118,6 +120,26 @@ def proxy_token(home: Path) -> str:
     if token is None:
         raise SystemExit(f"airlock: {f} is damaged. Delete it, then restart airlock and your sessions.")
     return token.decode("ascii", errors="replace").strip()
+
+
+def upstream() -> str:
+    return os.environ.get("AIRLOCK_UPSTREAM", "https://api.anthropic.com")
+
+
+def settings_id(cfg: Config, home: Path, api: str, local_model: bool) -> str:
+    """A short name for everything that decides how a proxy filters and where it sends the result.
+
+    Equal for `run` and a proxy only if the proxy treats the session as `run` was told to. The allow
+    list and custom rules are left out: a running proxy re-reads those from the same file. Keyed,
+    because a session carries it in its environment and the denylist is part of it.
+    """
+    from . import __version__
+    from .ledger import _key
+    what = {**{k: v for k, v in cfg.raw.items() if k not in ("allow", "custom_rules")},
+            "identities": {n: asdict(i) for n, i in cfg.identities.items()},
+            "path": str(cfg.path.resolve()) if cfg.path else None,
+            "upstream": api.rstrip("/"), "local_model_on": local_model, "version": __version__}
+    return hmac.new(_key(home), json.dumps(what, sort_keys=True, default=str).encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _merge(base: dict, extra: dict) -> dict:

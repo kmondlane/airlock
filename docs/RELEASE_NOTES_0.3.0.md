@@ -23,6 +23,9 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   `~/.airlock/token`. `airlock run` passes it for you. If you point Claude Code at the proxy by
   hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Web pages, and any Host but
   127.0.0.1, localhost and ::1, are refused.
+- **Sessions share a proxy only with the same settings.** If `airlock run` finds another session's
+  proxy on its port in monitor mode, with another config, or from before you changed the config, it
+  stops and says so. `airlock run --port N -- claude` gives the session its own.
 - **Unknown identity names are refused** everywhere, instead of falling back to the default.
 - **Two kinds of "allow".** `airlock allow VALUE` still means "never mask this value".
   `airlock allow-crossing ID` is new: it lets a flagged detail, passage or file be in both
@@ -62,12 +65,19 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   names the file and says why, next to Claude Code's own "missing `file_path`" error.
 - Several sessions can start at once in a new airlock folder. Before, some stopped with an error
   while the key file was being made.
+- Closing one of several sessions on a port no longer cuts off the others. The proxy stops when the
+  last one has ended, and no longer stays behind when a session is killed.
 - On Windows, sessions running side by side no longer overwrite each other's lines in the proxy
   log and the audit log, so `airlock report` and the dashboards count every request.
 - The commands answer a missing file, a busy port, a command that isn't on PATH or a missing
   `ANTHROPIC_API_KEY` with one sentence and a next step instead of a traceback.
 
 **Harder to leak**
+- A session is never filtered under another session's settings. Before, one that landed on a port
+  where another session ran in monitor mode had its requests sent unchanged. (Your own `airlock serve`
+  still takes any session, and `airlock run` says so when the settings differ.)
+- The values in a project's `.env` files are masked from the first request on, also in a session that
+  joins a running proxy. Before, the request for a title could go out with one in it.
 - Each session has its own placeholders, so a session can't be handed another session's values.
 - A file write (Write, Edit, MultiEdit, NotebookEdit) that would put a secret's placeholder into a
   file is refused, and the model is told why. Your files never get `[[SECRET_1]]`.
