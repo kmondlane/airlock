@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .narrow import narrow
+from .narrow import narrow, ordinary
 
 # Types whose real value must never be put back into a tool call the remote
 # model asked for (a prompt-injected model could otherwise exfiltrate them).
@@ -321,6 +321,13 @@ _COLUMN_TYPE = {h: t for t, hs in _COLUMN_TYPES.items() for h in hs}
 # Claude Code's Read tool numbers lines: "12\t..." or "    12→..."
 _LINE_NO = re.compile(r"^[ \t]*\d+(?:\t|→)")
 _MD_RULE = re.compile(r"^\|?[\s:|-]+\|?$")
+# what stands between two commas in code but not in a column heading: a call, an assignment, a string, a comment
+_CODE_CELL = re.compile(r"[`={};]|\.\.\.|//|(?<!\w)'")
+_CODE_CELL_INDENTED = re.compile(r"[!|]|\w[(\[<]|[$*]\w")  # fine in "Weight(kg)", unless the line is indented like code
+# a markdown table that explains options, not people, has one of these beside "Name"
+_DOC_COLUMNS = {"description", "default", "required", "optional", "version", "license", "example", "usage", "returns"}
+_IDENTIFIER = re.compile(r"[a-z][\w.\-]*|[^\W_]+[_(]\S*")
+_GIVEN_LOWER = {w.lower() for w in _GIVEN}
 
 
 def _cells(line: str, delim: str) -> list[tuple[int, int]] | None:
@@ -353,6 +360,34 @@ def _norm_header(h: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", h.strip().strip('"').lower()).strip("_")
 
 
+def _is_heading(line: str, cells: list[str], below: str) -> bool:
+    """Is this the first line of a CSV file, and not a line of code with commas in it?"""
+    indented = line[0].isspace()
+    if re.match(r"\s*(?:\*|//)\s", line):
+        return False  # a comment
+    if sum(1 for c in cells if c.strip()) < 2 and (indented or not re.search(r"[^\W\d_]{2} [^\W\d_]{2}", below)):
+        return False  # "name," in a list with one word on each line, not over "Dana Whitfield,"
+    if indented and re.match(r"#|$", cells[-1].strip()):
+        return False  # arguments over several lines: "    name, value,"
+    if re.match(r"\s+(?:return|yield|for|import|del|case)\s|\s*from\s+\S+\s+import\s", line):
+        return False
+    for c in cells:
+        c = c.strip()
+        if len(c) > 1 and c[0] == c[-1] == '"':
+            c = c[1:-1]
+        if '"' in c or _CODE_CELL.search(c) or indented and _CODE_CELL_INDENTED.search(c):
+            return False
+        if c.count("(") != c.count(")") or c.count("[") != c.count("]"):
+            return False
+    return True
+
+
+def _is_option(cell: str) -> bool:
+    """An entry in a table of options: `maxAge`, dataLayer, "value". Not "Northwind" or "dana"."""
+    return cell[0] == cell[-1] == "`" or ordinary(cell) or (
+        bool(_IDENTIFIER.fullmatch(cell)) and cell.lower() not in _GIVEN_LOWER)
+
+
 def table_spans(text: str) -> list[Span]:
     out: list[Span] = []
     lines, pos = [], 0
@@ -375,6 +410,14 @@ def table_spans(text: str) -> list[Span]:
             # a header row: names are words, and at least one names private data
             if not cols or not all(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", n) for n in names if n):
                 continue
+            if delim != "|" and not _is_heading(line, [line[a:b] for a, b in head],
+                                                    lines[i + 1][1] if i + 1 < len(lines) else ""):
+                continue
+            # a row that lists a field called "name" isn't the heading: that is the first line, or has a rule below it
+            if delim == "|" and i and _cells(lines[i - 1][1], "|") and not (
+                    i + 1 < len(lines) and _MD_RULE.match(lines[i + 1][1].strip())):
+                continue
+            options = delim == "|" and not _DOC_COLUMNS.isdisjoint(names) and [names[c] for c in cols] == ["name"]
             j, rows = i + 1, 0
             while j < len(lines):
                 rbase, row = lines[j]
@@ -391,6 +434,8 @@ def table_spans(text: str) -> list[Span]:
                     if len(stripped) < 2 or _PLACEHOLDER.fullmatch(stripped) or not re.search(r"[A-Za-z]", stripped):
                         continue
                     if stripped.lower() in _STOP or stripped.lower() in {"n/a", "na", "none", "unknown", "tbd", "-"}:
+                        continue
+                    if options and _is_option(stripped):
                         continue
                     k = row.index(stripped, a)
                     out.append(Span(rbase + k, rbase + k + len(stripped), typ, stripped, "table"))

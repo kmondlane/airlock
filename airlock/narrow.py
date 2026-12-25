@@ -221,6 +221,11 @@ def _usable(piece: str, public: frozenset[str]) -> bool:
                    for w in words)
 
 
+def ordinary(piece: str) -> bool:
+    """Is this made of ordinary words only ("version"), so that seeing it elsewhere says nothing?"""
+    return not _usable(piece, frozenset())
+
+
 def _parts(item: str, typ: str, contact: tuple[re.Pattern, ...], public: frozenset[str],
            strict: bool) -> list[tuple[int, int]] | None:
     """The private parts of every line, or None when one can't be masked by itself, not even as a whole line."""

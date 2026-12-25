@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from airlock import config  # noqa: E402
+from airlock import config, detect  # noqa: E402
 from airlock.engine import Engine  # noqa: E402
 
 
@@ -130,6 +130,68 @@ class TablesWithoutTheModel(unittest.TestCase):
         b = body("/srv/app", "def name(a, b):\n    return a, b\nname, owner = f(x), g(y)\n")
         e.filter_request(b, {})
         self.assertIn("return a, b", json.dumps(b))
+
+    def masked(self, text, later="", e=None):
+        """What is sent of a file Claude Code read, and of a file it read after that."""
+        e = e or engine()
+        b = body("/srv/app", "look at these")
+        b["messages"].append(self.read_result(text))
+        if later:
+            b["messages"].append(self.read_result(later))
+        e.filter_request(b, {})
+        return [m["content"][0]["content"] for m in b["messages"][1:]]
+
+    def test_lists_and_arguments_in_code_are_not_tables(self):
+        later = '{"name": "demo", "version": "1.0.0", "description": "a demo", "main": "index.js"}'
+        for code in (
+                "name,\nversion,\ndescription,\nmain,\n",
+                "from setup import (\n    name,\n    version,\n    description,\n)\n",
+                "call(\n    name, value,\n    version, main,\n)\n",
+                "    return 1, name\n    return 2, version\n",
+                "from a.b import Thing, Address\nfrom a.c import Other, Literal\n",
+                "super().__init__(name, bases)\nself.register(version, main)\n",
+                " * name, which wins\n * version, which loses\n",
+                "| Field | Type |\n|---|---|\n| name | string |\n| version | string |\n",
+                "| Name | Description |\n|---|---|\n| `version` | which one |\n| maxAge | how long |\n"):
+            numbered = "".join(f"{i}\t{line}" for i, line in enumerate(code.splitlines(keepends=True), 1))
+            for text in (code, numbered):
+                with self.subTest(text=text):
+                    self.assertEqual(self.masked(text, later), [text, later])
+
+    def test_shapes_of_a_real_csv(self):
+        rows = [["Zoltan Kiraly", "team", "4"], ["Ngozi Umarova", "free", "5"]]
+        for head in (["Name", "Plan", "Weight(kg)"], ["name", "First|Last", "Price ($)"], ["Name*", "Customers' notes", "Rate %"],
+                     ["Name", "Score [1-5]", "# of seats"], ["name", "", ""]):
+            for sep in (",", ", ", ";"):
+                for start, quote in (("", ""), ("", '"'), ("\ufeff", ""), ("+", "")):
+                    text = "".join(start + sep.join(quote + c + quote for c in r) + "\r\n" for r in [head, *rows])
+                    with self.subTest(text=text):
+                        out = self.masked(text)[0]
+                        self.assertNotIn("Kiraly", out)
+                        self.assertNotIn("Umarova", out)
+
+    def test_a_name_from_a_csv_is_masked_in_later_text(self):
+        got = self.masked("name,plan\nZoltan Kiraly,team\n", "Zoltan Kiraly asked for a refund")
+        self.assertNotIn("Kiraly", "".join(got))
+
+    def test_an_ordinary_word_in_a_csv_is_not_remembered(self):
+        later = '{"version": "1.0.0", "description": "a demo"}'
+        table, after = self.masked("name,plan\nversion,team\ndescription,free\n", later)
+        self.assertNotIn("version", table)
+        self.assertEqual(after, later)
+
+    def test_a_person_in_a_table_with_a_description_is_masked(self):
+        out = self.masked("| Name | Description |\n|---|---|\n| Zoltan Kiraly | cook |\n| Northwind | client |\n| dana | boss |\n")[0]
+        for name in ("Kiraly", "Northwind", "dana"):
+            self.assertNotIn(name, out)
+
+    def test_python_library_has_no_tables(self):
+        found = {}
+        for f in sorted(Path(json.__file__).parent.parent.glob("*.py")):
+            spans = detect.table_spans(f.read_text(encoding="utf-8", errors="replace"))
+            if spans:
+                found[f.name] = [s.value for s in spans]
+        self.assertEqual(found, {})
 
 
 class GitIdentity(unittest.TestCase):
