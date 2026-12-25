@@ -141,6 +141,17 @@ def open_append(path: Path):
     return os.fdopen(msvcrt.open_osfhandle(h, os.O_APPEND), "ab")
 
 
+def detached() -> dict:
+    """Popen options for a process that must outlive the one that starts it.
+
+    With a terminal of its own (on Windows a console without a window), so closing the terminal
+    it was started from, or Ctrl-C there, doesn't end it.
+    """
+    if IS_WINDOWS:
+        return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
 def log_line(text: str) -> None:
     """One line to stderr in one write, so lines from other threads and processes can't get inside it."""
     print(text + "\n", end="", file=sys.stderr, flush=True)

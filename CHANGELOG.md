@@ -4,6 +4,7 @@
 
 Before you upgrade
 - Only sessions started with `airlock run` can use the proxy. Each request needs the token in `~/.airlock/token`; if you set `ANTHROPIC_BASE_URL` by hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Web pages and any Host but 127.0.0.1, localhost and ::1 are refused.
+- Sessions share a proxy that `airlock run` started only if their settings are the same. `airlock run` now refuses to start on a port where another session's proxy runs in monitor mode, with another config, or from before you changed the config; it says so, and `--port N` gives the session its own. A session you set up by hand needs a proxy you started with `airlock serve`.
 - An identity name that isn't in your config is refused (by the proxy, the commands and `default_identity`) instead of falling back to the default identity.
 - `airlock allow` still means "never mask this value". The new `airlock allow-crossing ID` lets a flagged detail, passage or file be in every identity.
 
@@ -37,6 +38,10 @@ Safer
 - The dashboard runs on Next.js 16, zod 4 and env-nextjs 0.13. `npm audit` listed 4 high and 1 moderate advisories in its production dependencies on the old versions and finds none now (#13).
 
 Fixes
+- When several sessions share a port, closing one no longer cuts off the others. The proxy used to belong to the session that started it and stopped with it; now it stops when the last session has ended. It also no longer stays behind when that session is killed.
+- A session can't be filtered under another's settings without a word. Before, `airlock run` joined whatever proxy was on the port, so its requests went out unchanged if another session had started that proxy with `--monitor`, and an open session whose proxy was gone could end up on such a proxy. Now `airlock run` refuses such a proxy, and each request on a shared proxy says which settings its session was started with, so a later proxy with others refuses it. Your own `airlock serve` still takes any session; `airlock run` says so when its settings differ.
+- The values in your project's `.env` files are masked from a session's first request on, also when another session or `airlock serve` started the proxy. Before, Claude Code's request for a title, which holds your prompt but doesn't name the folder, could go out first with such a value in it.
+- Windows: two proxies started at the same moment can't both take one port.
 - Several sessions started at once in a new airlock folder all start, with one key and one token between them. Before, some stopped with `FileExistsError` while the key file was being made, and one could have read it half-written. A key file that is damaged now stops airlock with a reason instead of being used, and `airlock doctor` reports it.
 - Windows: sessions running at the same time no longer overwrite each other's lines in `serve.log` or `audit.jsonl`, so the log, `airlock report` and the dashboards no longer miss requests.
 - When the local model lists a whole instruction or `DB_USER=kiosk_reader` as private, only the private part is masked, so Claude no longer writes the instruction or the setting's name into your file. A name, email and phone listed together get a placeholder each.

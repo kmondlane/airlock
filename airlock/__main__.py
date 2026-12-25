@@ -25,6 +25,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from . import __version__
 from . import config as cfgmod
@@ -92,11 +93,15 @@ def _port_busy(port: int) -> str:
 
 def cmd_serve(args):
     from .proxy import serve
+    if args.detach:
+        return _detach_proxy(args)
     if args.host in ("127.0.0.1", "localhost") and _listening(args.port):
         sys.exit(_port_busy(args.port))
     eng = _engine(args, need_model=True)
+    if args.for_run:  # it may outlive the first session: don't hold on to the folder that one started in
+        os.chdir(cfgmod.HOME)
     try:
-        serve(eng, args.host, args.port, args.upstream, cfgmod.proxy_token(cfgmod.HOME), args.dump_dir)
+        serve(eng, args.host, args.port, args.upstream, cfgmod.proxy_token(cfgmod.HOME), args.dump_dir, args.for_run)
     except OSError as e:
         if e.errno in _PORT_BUSY or getattr(e, "winerror", None) in _PORT_BUSY:
             sys.exit(_port_busy(args.port))
@@ -118,42 +123,95 @@ _ISOLATED = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
              "from airlock.__main__ import main; sys.exit(main())")
 
 
+def _isolated() -> list[str]:
+    return [sys.executable, "-I", "-X", "utf8", "-c", _ISOLATED, str(Path(__file__).resolve().parent.parent)]
+
+
 def _start_proxy(args):
-    """Start `airlock serve` for this one session; the caller stops it when the command exits."""
+    """Start a proxy for this session and the ones that join it later on the same port.
+
+    It isn't our child: closing a terminal or an editor can end everything a session started, and
+    the proxy must survive that for the other sessions. So a helper starts it, waits until it
+    listens, and goes away.
+    """
     import subprocess
     cfgmod.HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    env = dict(os.environ, AIRLOCK_HOME=str(cfgmod.HOME.resolve()))
+    config = ["--config", str(Path(args.config).expanduser().resolve())] if args.config else []
+    rc = subprocess.call([*_isolated(), *config, "serve", "--port", str(args.port),
+                          "--for-run", str(os.getpid()), *(["--monitor"] if args.monitor else []), "--detach"],
+                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    if rc:
+        sys.exit(rc)  # the helper said why
+
+
+def _detach_proxy(args):
+    """The helper: start this same `airlock serve` on its own, and return once it listens."""
+    import subprocess
     log_path = cfgmod.HOME / "serve.log"
-    pkg_parent = str(Path(__file__).resolve().parent.parent)
-    cmd = [sys.executable, "-I", "-X", "utf8", "-c", _ISOLATED, pkg_parent] + \
-          (["--config", args.config] if args.config else []) + \
-          ["serve", "--port", str(args.port)] + (["--monitor"] if getattr(args, "monitor", False) else [])
+    cmd = [*_isolated(), *(a for a in sys.argv[1:] if a != "--detach")]
     with osutil.open_append(log_path) as log:  # shared with every other session's proxy
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                **osutil.detached())
     deadline = time.time() + 30
-    while time.time() < deadline:
+    ended = False
+    while time.time() < deadline and not ended:
+        ended = proc.poll() is not None  # asked first: another session's proxy may have been quicker
         if _listening(args.port):
             print(f"airlock: started the proxy for this session on port {args.port} (log: {log_path})",
                   file=sys.stderr, flush=True)
-            return proc
-        if proc.poll() is not None:
-            break
+            return 0
         time.sleep(0.2)
     proc.kill()
     tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
     sys.exit(f"airlock: the proxy didn't start on port {args.port}.\n{tail}")
 
 
+def _join_proxy(args, token: str, identity: str | None, settings: str) -> dict:
+    """Get this session a proxy on its port: the one that is there, or a new one."""
+    from .proxy import Refused, preflight
+    deadline = time.time() + 15
+    while True:
+        if not _listening(args.port):
+            if args.no_start:
+                sys.exit(f"airlock: nothing listening on http://127.0.0.1:{args.port}. Start it first: airlock serve")
+            _start_proxy(args)
+        try:
+            proxy = preflight(args.port, token, identity, settings, os.getpid())
+        except Refused as e:
+            sys.exit(str(e))
+        except ConnectionError:
+            proxy = {"joined": False}
+        if proxy.get("joined", True):
+            return proxy
+        # it stopped, or is about to, because its last session just ended: start another
+        if time.time() > deadline:
+            sys.exit(f"airlock: what listens on port {args.port} closes every connection. Pick another port: "
+                     "airlock run --port N")
+        time.sleep(0.2)
+
+
+def _differs(proxy: dict, monitor: bool) -> str:
+    """How a proxy with other settings than this session's would treat it."""
+    if proxy["mode"] == "monitor" and not monitor:
+        return "is in monitor mode: it would send everything from this session unchanged"
+    if monitor and proxy["mode"] != "monitor":
+        return "isn't in monitor mode, so --monitor doesn't apply: it masks and blocks"
+    return ("was started with other settings than this session has (another config or API address, "
+            "or the config changed since)")
+
+
+# a path stays readable in a header, so it is masked like any other if a tool prints the environment
+_HEADER_SAFE = "".join(c for c in map(chr, range(32, 127)) if c != "%")
+
+
 def cmd_run(args):
-    url = f"http://127.0.0.1:{args.port}"
-    started = None
-    if not _listening(args.port):
-        if args.no_start:
-            sys.exit(f"airlock: nothing listening on {url}. Start it first: airlock serve")
-        started = _start_proxy(args)
-    elif args.monitor:
-        print(f"airlock: a proxy is already running on port {args.port}, so --monitor doesn't apply; "
-              "it keeps the mode it was started with", file=sys.stderr)
-    from .proxy import preflight
+    try:
+        cfg = cfgmod.load(args.config)
+    except ValueError as e:
+        sys.exit(f"airlock: the config can't be read: {e}")
+    if args.monitor:
+        cfg.raw["mode"] = "monitor"
     # keep the user's own headers; ours may be there already when run is used inside a session
     keep, identity = [], args.identity
     for line in os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
@@ -163,37 +221,42 @@ def cmd_run(args):
         elif line.strip() and not name.strip().lower().startswith("x-airlock-"):
             keep.append(line)
     token = cfgmod.proxy_token(cfgmod.HOME)
-    problem, notes = preflight(args.port, token, identity, args.monitor)
-    if problem:
-        if started:
-            started.terminate()
-        sys.exit(problem)
-    for note in notes:
+    settings = cfgmod.settings_id(cfg, cfgmod.HOME, cfgmod.upstream(), bool(cfg.local_model.get("enabled")))
+    proxy = _join_proxy(args, token, identity, settings)
+    if proxy["settings"] != settings:
+        how = f"the proxy on port {args.port} {_differs(proxy, args.monitor)}"
+        if proxy["for_runs"]:  # another session's: nobody chose it for this one
+            sys.exit(f"airlock: {how}. Another session started it, so this one wasn't started. Give this one a port "
+                     f"of its own (airlock run --port N), or close the sessions on port {args.port} first.")
+    if proxy["mode"] != "enforce" and not args.monitor:  # whoever started it, and also when the config says so
+        sys.exit(f"airlock: the proxy on port {args.port} is in MONITOR mode: requests go out unchanged and nothing is "
+                 "masked. Nothing was started. To be protected, set \"mode\": \"enforce\" in config.json if it says "
+                 "monitor there, stop that proxy if it is still running, and try again. To go on without "
+                 "protection: airlock run --monitor")
+    for note in proxy["notes"]:
         print(note, file=sys.stderr, flush=True)
+    if proxy["settings"] != settings:
+        print(f"airlock: {how}. This session uses it as it is; restart it to change that, or pick another port "
+              "(airlock run --port N)", file=sys.stderr, flush=True)
     keep.append(f"x-airlock-token: {token}")
     if identity is not None:
         keep.append(f"x-airlock-identity: {identity}")
-    env = dict(os.environ, ANTHROPIC_BASE_URL=url,
+    if proxy["for_runs"]:
+        keep += [f"x-airlock-settings: {settings}", f"x-airlock-pid: {os.getpid()}"]
+    try:  # its .env files are read before anything goes out, also by a proxy that was started elsewhere
+        keep.append(f"x-airlock-folder: {quote(os.getcwd(), safe=_HEADER_SAFE, errors='surrogateescape')}")
+    except OSError:  # the folder is gone
+        pass
+    env = dict(os.environ, ANTHROPIC_BASE_URL=f"http://127.0.0.1:{args.port}",
                ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
     from . import runs
     # so the dashboards know a session needs the proxy; on macOS/Linux the exec keeps this pid
     marker = runs.register(cfgmod.HOME, args.port, identity)
-    if not started:
-        try:
-            rc = osutil.launch(cmd, env)
-        finally:
-            runs.unregister(marker)
-        sys.exit(rc)
-    try:  # wait for the command (no exec) so the proxy we started can be stopped afterwards
-        rc = osutil.launch(cmd, env, windows=True)
+    try:
+        rc = osutil.launch(cmd, env)
     finally:
         runs.unregister(marker)
-        started.terminate()
-        try:
-            started.wait(5)
-        except Exception:  # noqa: BLE001
-            started.kill()
     sys.exit(rc)
 
 
@@ -385,13 +448,15 @@ def main(argv=None):
     s = sub.add_parser("serve", help="run the proxy")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8787)
-    s.add_argument("--upstream", default=os.environ.get("AIRLOCK_UPSTREAM", "https://api.anthropic.com"))
+    s.add_argument("--upstream", default=cfgmod.upstream())
     s.add_argument("--no-llm", action="store_true", help="rules only, no local model")
     s.add_argument("--fail-open", action="store_true", help="if the local model fails, send with rules only")
     s.add_argument("--warn", action="store_true", help="flag cross-identity mixing but don't block")
     s.add_argument("--monitor", action="store_true",
                    help="send requests unchanged and only log what would be masked or blocked")
     s.add_argument("--dump-dir", help="also save each filtered outbound body here (for demos)")
+    s.add_argument("--for-run", type=int, help=argparse.SUPPRESS)  # both used by `airlock run`
+    s.add_argument("--detach", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_serve)
 
     r = sub.add_parser("run", help="launch a command (e.g. claude) through the proxy")
@@ -426,7 +491,7 @@ def main(argv=None):
     a.add_argument("question")
     a.add_argument("files", nargs="*", help="private files the question is about (never sent)")
     a.add_argument("--model", default=os.environ.get("AIRLOCK_ASK_MODEL", "claude-sonnet-5-5"))
-    a.add_argument("--upstream", default=os.environ.get("AIRLOCK_UPSTREAM", "https://api.anthropic.com"))
+    a.add_argument("--upstream", default=cfgmod.upstream())
     a.add_argument("--yes", action="store_true", help="don't ask before sending")
     a.set_defaults(fn=cmd_ask)
 

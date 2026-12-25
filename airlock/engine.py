@@ -14,6 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import detect, osutil
 from .config import Config, UnknownIdentity
@@ -335,9 +336,11 @@ class Engine:
         for value, var in detect.load_env_secrets(paths, self.log).items():
             self.static.setdefault(value, (detect.env_value_type(value, var), "env", None))
 
-    def _load_session_env(self, cwd: str | None, session: str) -> None:
-        """The .env files of the folder a session works in, which may not be in the config."""
-        if not cwd or osutil.on_network_share(cwd):  # never reach out to one
+    def _load_session_env(self, cwd: str | None, session: str, from_run: bool = False) -> None:
+        """The .env files of the folder a session works in, which may not be in the config.
+
+        from_run: `airlock run` named the folder, not the text of a request."""
+        if not cwd or (osutil.on_network_share(cwd) and not from_run):  # never reach out to one
             return
         folder = Path(osutil.norm_path(cwd) if osutil.IS_WINDOWS else cwd)
         with self._env_lock:  # the session's other requests wait until the values are known
@@ -603,6 +606,8 @@ class Engine:
         session = self.session_of(headers, body)
         folder = self.folder_of(body)
         identity = self.identity_for(headers, body, session, folder)
+        # Claude Code's first request (for a title) holds your prompt but doesn't name the folder yet
+        self._load_session_env(unquote(headers.get("x-airlock-folder") or "", errors="surrogateescape"), session, True)
         self._load_session_env(folder, session)
         with self._sessions:
             vault = self.vaults.setdefault((identity, session), Vault())

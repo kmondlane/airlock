@@ -2,16 +2,18 @@
 session needs it" from "the proxy is down because nothing is running".
 
 `airlock run` writes ~/.airlock/runs/<pid>.json while its command runs. On macOS and Linux run
-execs the command, so the file keeps that pid (now Claude Code's) and nobody removes it: a file
-whose process is gone is simply skipped, and pruned. A process id the system has since given to
-another program makes a closed session look open; the dashboards then warn as they did before
-these files existed, which is the safe side to be wrong on.
+execs the command, so the file keeps that pid (now Claude Code's) and run can't remove it: a file
+whose process is gone is simply skipped, and pruned (also by the proxy, when it stops). A process id
+the system has since given to another program makes a closed session look open; the dashboards then
+warn as they did before these files existed, which is the safe side to be wrong on.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -92,3 +94,32 @@ def open_runs(home: Path, port: int | None = None) -> list[dict]:
         if port is None or r.get("port") == port:
             out.append(r)
     return out
+
+
+class Sessions:
+    """The open sessions a proxy that `airlock run` started is for, by process id.
+
+    The proxy belongs to all of them, not to the one that started it: it stops when none is left.
+    Whether one is left and whether another may still come in are decided under one lock, so a
+    session is never let in by a proxy that is about to stop.
+    """
+
+    def __init__(self, first: int):
+        self._pids = {first}
+        self._lock = threading.Lock()
+        self._over = False
+
+    def add(self, pid: str | None) -> bool:
+        """Count this session in. False if the proxy is stopping, or this is no process id."""
+        if not re.fullmatch("[1-9][0-9]{0,8}", pid or ""):
+            return False
+        with self._lock:
+            if not self._over:
+                self._pids.add(int(pid))
+            return not self._over
+
+    def over(self) -> bool:
+        with self._lock:
+            self._pids = {p for p in self._pids if pid_alive(p)}
+            self._over = self._over or not self._pids
+            return self._over

@@ -22,14 +22,32 @@ import traceback
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import runs
+from .osutil import IS_WINDOWS
+
+
+class _NobodyLeft(Exception):
+    """The last session a proxy was for has ended."""
+
+
 class _Server(ThreadingHTTPServer):
-    """Skips the reverse-DNS lookup in HTTPServer.server_bind, which can stall startup for
-    half a minute on macOS before the port starts listening."""
     daemon_threads = True
+    # On Windows this option means something else: a second program may take a port that is in use,
+    # and either one can get a connection. There a port in use is refused only without it.
+    allow_reuse_address = not IS_WINDOWS
+    sessions: runs.Sessions | None = None
 
     def server_bind(self):
+        """Without the reverse-DNS lookup in HTTPServer.server_bind, which can stall startup for
+        half a minute on macOS before the port starts listening."""
+        if IS_WINDOWS:  # nor may a program that does set that option take ours
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def service_actions(self):  # serve_forever calls this twice a second
+        if self.sessions is not None and self.sessions.over():
+            raise _NobodyLeft
 
     def handle_error(self, request, client_address):
         # Claude Code drops idle keep-alive connections; that's routine, not worth a traceback
@@ -40,15 +58,21 @@ class _Server(ThreadingHTTPServer):
 
 from urllib.parse import urlparse
 
-from .config import UnknownIdentity
+from .config import UnknownIdentity, settings_id
 from .engine import Blocked, Ctx, Engine, SSERewriter
 
 FILTERED = ("/v1/messages", "/v1/messages/count_tokens")
 HOP = {"host", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding",
-       "upgrade", "accept-encoding", "te", "trailer", "x-airlock-identity", "x-airlock-token"}
+       "upgrade", "accept-encoding", "te", "trailer", "x-airlock-identity", "x-airlock-token",
+       "x-airlock-settings", "x-airlock-pid", "x-airlock-folder"}
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 NO_TOKEN = ("this session has no valid airlock token. Start it with: airlock run -- claude "
             "(with the same AIRLOCK_HOME as the proxy)")
+OTHER_SETTINGS = ("the proxy on this port was started for sessions with other settings than this one. "
+                  "Restart this session with: airlock run --port N -- claude (N: a port of its own)")
+NOT_SHARED = ("another session started the proxy on this port, and this one didn't sign in with it. "
+              "Restart this session with: airlock run -- claude")
+STOPPING = "this proxy is stopping, because no session needs it any more"
 
 
 # Seconds. Connecting (TCP, the HTTPS proxy's tunnel and TLS) is quick or it isn't going to work,
@@ -133,7 +157,10 @@ def why_unreachable(e: BaseException, upstream: str) -> str:
     return f"couldn't reach {target} ({_kind(e)})"
 
 
-def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str, host: str = "127.0.0.1"):
+def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str, host: str = "127.0.0.1",
+                 sessions: runs.Sessions | None = None):
+    """sessions: set when `airlock run` started this proxy, which is then only for its sessions."""
+    settings = settings_id(engine.cfg, engine.home, upstream, engine.lm is not None)
     up = urlparse(upstream)
     base_path = up.path.rstrip("/")
 
@@ -186,6 +213,17 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                     engine.cfg.check_identity(identity)
                 except UnknownIdentity as e:
                     return str(e)
+            if self.path == "/_airlock/check":  # answers with the settings, so `airlock run` can compare them
+                return None
+            # A session that shares a proxy `airlock run` started says which settings it was promised.
+            # Whatever listens on its port later must have the same, or nothing goes through.
+            promised = self.headers.get("x-airlock-settings")
+            if promised is None and sessions is not None:
+                return NOT_SHARED
+            if promised is not None and promised != settings:
+                return OTHER_SETTINGS
+            if sessions is not None and not sessions.add(self.headers.get("x-airlock-pid")):
+                return STOPPING
             return None
 
         def _startup_check(self) -> bool:
@@ -251,6 +289,11 @@ def make_handler(engine: Engine, upstream: str, dump_dir: str | None, token: str
                 if self.path == "/_airlock/check":
                     # lets the dashboard stop the proxy it started and nothing else
                     out |= {"pid": os.getpid(), "instance": os.environ.get("AIRLOCK_INSTANCE")}
+                    # lets `airlock run` see whether this proxy does what its session wants, and join it if so
+                    out |= {"settings": settings, "mode": engine.cfg.raw.get("mode", "enforce"),
+                            "for_runs": sessions is not None}
+                    if sessions is not None and self.headers.get("x-airlock-settings") == settings:
+                        out["joined"] = sessions.add(self.headers.get("x-airlock-pid"))
                 body = json.dumps(out).encode()
             else:
                 body = None
@@ -464,11 +507,15 @@ def hello_proof(token: str, nonce: str, port: int) -> str:
     return hmac.new(token.encode(), f"airlock hello {port} {nonce}".encode("utf-8", "replace"), "sha256").hexdigest()
 
 
-def preflight(port: int, token: str, identity: str | None, monitor: bool = False) -> tuple[str | None, list[str]]:
-    """Ask the proxy whether a session with this identity would be accepted, and how well it protects.
+class Refused(Exception):
+    """What listens on the port won't take this session; says why."""
 
-    Returns the problem, if any, and what the user should know before going on. `monitor`: the user
-    asked for monitor mode."""
+
+def preflight(port: int, token: str, identity: str | None, settings: str, pid: int) -> dict:
+    """Ask the proxy to take this session. Returns what it says about itself (see /_airlock/check).
+
+    Raises Refused, or ConnectionError when nothing listens or the proxy stopped just now.
+    """
     def get(path: str, headers: dict) -> dict:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
@@ -478,7 +525,6 @@ def preflight(port: int, token: str, identity: str | None, monitor: bool = False
         finally:
             conn.close()
 
-    notes: list[str] = []
     try:
         # first without the token: whatever listens on this port may not be the user's airlock
         nonce = secrets.token_hex(16)
@@ -486,39 +532,43 @@ def preflight(port: int, token: str, identity: str | None, monitor: bool = False
         if not isinstance(proof, str) or not hmac.compare_digest(
                 proof.encode("utf-8", "replace"), hello_proof(token, nonce, port).encode()):
             raise ValueError
-        headers = {"x-airlock-token": token}
+        headers = {"x-airlock-token": token, "x-airlock-settings": settings, "x-airlock-pid": str(pid)}
         if identity is not None:
             headers["x-airlock-identity"] = identity
         out = get("/_airlock/check", headers)
+        if out.get("airlock") is True and "settings" not in out:
+            raise ValueError
         health = get("/airlock/health", {})
-    except ConnectionRefusedError:
-        return f"airlock: nothing listening on port {port}. Start it first: airlock serve", notes
+    except ConnectionError:
+        raise
     except (OSError, ValueError, http.client.HTTPException):
-        return (f"airlock: port {port} is in use, but not by this version of airlock with this AIRLOCK_HOME. If it "
-                "is an older airlock, restart it: airlock serve. Otherwise pick another port with --port"), notes
+        raise Refused(f"airlock: port {port} is in use, but not by this version of airlock with this AIRLOCK_HOME. "
+                      "If it is an older airlock, restart it: airlock serve. Otherwise pick another port with --port") from None
     if out.get("airlock") is not True:
-        return out.get("error", {}).get("message", "airlock: the proxy refused"), notes
-    if health.get("mode") != "enforce":
-        what = f"the proxy on port {port} is in MONITOR mode: requests go out unchanged and nothing is masked"
-        if not monitor:
-            return (f"airlock: {what}. Nothing was started. To be protected, set \"mode\": \"enforce\" in config.json if "
-                    "it says monitor there, stop that proxy if it is still running, and try again. To go on "
-                    "without protection: airlock run --monitor"), notes
-        notes.append(f"airlock: WARNING {what}")
+        raise Refused(out.get("error", {}).get("message", "airlock: the proxy refused"))
+    notes = out["notes"] = []
+    if out["mode"] != "enforce":
+        notes.append(f"airlock: WARNING the proxy on port {port} is in MONITOR mode: requests go out unchanged and "
+                     "nothing is masked")
     if not health.get("fail_closed"):
         notes.append("airlock: WARNING this proxy fails open: when the local model fails, requests go out with "
                      "only the rules applied")
     if not health.get("local_model"):
         notes.append("airlock: WARNING this proxy runs without the local model: only the rules apply, so names "
                      "in free text can get through")
-    return None, notes
+    return out
 
 
-def serve(engine: Engine, host: str, port: int, upstream: str, token: str, dump_dir: str | None = None):
+def serve(engine: Engine, host: str, port: int, upstream: str, token: str, dump_dir: str | None = None,
+          for_run: int | None = None):
+    """for_run: the process id of the `airlock run` that starts this proxy. It then takes only sessions
+    with the same settings, and stops when the last of them has ended."""
     engine.static[token] = ("SECRET", "airlock", None)  # masked if a tool ever prints it
     if host not in LOOPBACK:
         print(f"airlock: warning, listening on {host}, other machines can reach this proxy", file=sys.stderr)
-    srv = _Server((host, port), make_handler(engine, upstream, dump_dir, token, host))
+    sessions = runs.Sessions(for_run) if for_run else None
+    srv = _Server((host, port), make_handler(engine, upstream, dump_dir, token, host, sessions))
+    srv.sessions = sessions
     srv.daemon_threads = True
     lm = engine.lm
     engine.log(f"airlock: listening on http://{host}:{port} -> {upstream}")
@@ -529,3 +579,8 @@ def serve(engine: Engine, host: str, port: int, upstream: str, token: str, dump_
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    except _NobodyLeft:
+        runs.open_runs(engine.home)  # clears the marks of the sessions that ended
+        engine.log(f"airlock: no session needs the proxy on port {port} any more; stopped")
+    finally:
+        srv.server_close()
