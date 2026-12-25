@@ -28,7 +28,8 @@ Add `--ollama` to include your local model.
 You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has no other dependencies.
 
 ```sh
-pipx install git+https://github.com/kmondlane/airlock   # or: pip install --user git+https://...
+# no pipx yet? Ubuntu or Debian: sudo apt install pipx    macOS: brew install pipx
+pipx install git+https://github.com/kmondlane/airlock@v0.3.0
 ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
 airlock init                                            # which folders are work, which are personal
 airlock doctor                                          # checks everything and says how to fix it
@@ -59,7 +60,7 @@ personal sessions (company, clients, code names) and your email addresses, then 
 Install Python from python.org (tick "Add to PATH"), then Ollama and pipx (`py -m pip install --user pipx`, then `py -m pipx ensurepath` and open a new window). Run each line on its own:
 
 ```powershell
-pipx install git+https://github.com/kmondlane/airlock
+pipx install git+https://github.com/kmondlane/airlock@v0.3.0
 ollama pull qwen2.5:3b
 airlock init
 airlock doctor
@@ -277,8 +278,9 @@ Does not protect against:
 - **Names of tools and their fields** can't be masked without breaking the tool. The proxy warns when one
   contains a denylist term or a known secret: rename that MCP server or turn it off.
 - **Auto mode's own check.** Anthropic asks proxies to pass the field for it (`safeguards`) unchanged. airlock changes it
-  only where it holds a private value, and puts the same placeholder there as in the chat. This hasn't been tried
-  against the live API yet. If the API doesn't take it, Claude Code uses its own check or asks you.
+  only where it holds a private value, and puts the same placeholder there as in the chat. In a
+  first run against the live API (Claude Code 2.1.353) the check kept working. If a later version doesn't take it,
+  Claude Code uses its own check or asks you.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).
@@ -313,7 +315,8 @@ identity routing, blocking), plus the offline suite on Linux, macOS and Windows.
 with real Ollama (qwen2.5:3b) on Windows found five problems, fixed in 0.2.0; a
 re-run passed apart from a test port clash, fixed since. Answers in the shapes Anthropic documents
 (text, tool calls, thinking, web search, error events) are tested offline against its published
-examples (`tests/test_anthropic_shapes.py`); a run against the live API hasn't been recorded yet.
+examples (`tests/test_anthropic_shapes.py`); one short
+auto mode session against the live API, on Windows and with the local model off, passed on Dec 25, 2026.
 Run `airlock doctor` and try both before you demo.
 
 ## Layout

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-25)
 
 Before you upgrade
 - Only sessions started with `airlock run` can use the proxy. Each request needs the token in `~/.airlock/token`; if you set `ANTHROPIC_BASE_URL` by hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Web pages and any Host but 127.0.0.1, localhost and ::1 are refused.
