@@ -26,6 +26,10 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
 - **Sessions share a proxy only with the same settings.** If `airlock run` finds another session's
   proxy on its port in monitor mode, with another config, or from before you changed the config, it
   stops and says so. `airlock run --port N -- claude` gives the session its own.
+- **airlock covers the Anthropic API only, and now says so.** `airlock run` doesn't start when Claude Code is set to
+  use Bedrock, Vertex, Foundry or another provider, or when one of its settings files names another API address.
+  Behind a company gateway, set `AIRLOCK_UPSTREAM` to its address. `claude --cloud`, `--desktop`, `attach` and `agents`
+  are refused too, and `/feedback` is off in an airlock session.
 - **Unknown identity names are refused** everywhere, instead of falling back to the default.
 - **Two kinds of "allow".** `airlock allow VALUE` still means "never mask this value".
   `airlock allow-crossing ID` is new: it lets a flagged detail, passage or file be in both
@@ -73,6 +77,12 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   `ANTHROPIC_API_KEY` with one sentence and a next step instead of a traceback.
 
 **Harder to leak**
+- Claude Code's own settings can no longer lead a session around airlock, unmasked. Before, a provider switch or an
+  address in a settings file did, also when the file changed during the session. `airlock run` checks at the start, holds
+  Claude Code to the proxy with `--settings` (yours are kept), and says so when a session ends and nothing from it came
+  through. `airlock doctor` finds the settings to change.
+- With `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` set, Claude Code sent its requests to that web proxy before airlock had
+  masked them, unless `NO_PROXY` listed this computer. `airlock run` now adds it.
 - A session is never filtered under another session's settings. Before, one that landed on a port
   where another session ran in monitor mode had its requests sent unchanged. (Your own `airlock serve`
   still takes any session, and `airlock run` says so when the settings differ.)
@@ -121,6 +131,10 @@ Already on 0.2.0: `pipx upgrade airlock` (or reinstall with the line above), the
   Windows, and Ollama with qwen2.5:3b on Windows. Answers in the shapes Anthropic documents are
   tested offline against its published examples; a run against the live API hasn't been
   recorded yet.
+- What airlock doesn't cover: an organization's managed settings that change during a session, a script that starts Claude
+  Code (checked at the start only), a `claude` started by a shell command in another folder, and prompts you export
+  yourself through OpenTelemetry or `http` hooks. Claude Code's housekeeping calls go straight to Anthropic; our made-up
+  secrets weren't in them. The README has the full list.
 - Files written by shell commands or MCP servers aren't checked for leftover placeholders.
 
 ## License

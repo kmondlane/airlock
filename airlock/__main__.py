@@ -215,6 +215,16 @@ def cmd_run(args):
         sys.exit(f"airlock: the config can't be read: {e}")
     if args.monitor:
         cfg.raw["mode"] = "monitor"
+    from . import routes, runs
+    cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
+    try:
+        folder = os.getcwd()
+    except OSError:  # the folder is gone
+        folder = None
+    try:  # before anything starts: what would take the session past the proxy
+        cmd, env = routes.pin(cmd, dict(os.environ), folder, args.port, cfgmod.HOME)
+    except routes.WentElsewhere as e:
+        sys.exit(f"airlock: {e}. Nothing was started.")
     # keep the user's own headers; ours may be there already when run is used inside a session
     keep, identity = [], args.identity
     for line in os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
@@ -245,20 +255,27 @@ def cmd_run(args):
     keep.append(f"x-airlock-token: {token}")
     if identity is not None:
         keep.append(f"x-airlock-identity: {identity}")
+    keep.append(f"x-airlock-pid: {os.getpid()}")
     if proxy["for_runs"]:
-        keep += [f"x-airlock-settings: {settings}", f"x-airlock-pid: {os.getpid()}"]
-    try:  # its .env files are read before anything goes out, also by a proxy that was started elsewhere
-        keep.append(f"x-airlock-folder: {quote(os.getcwd(), safe=_HEADER_SAFE, errors='surrogateescape')}")
-    except OSError:  # the folder is gone
-        pass
-    env = dict(os.environ, ANTHROPIC_BASE_URL=f"http://127.0.0.1:{args.port}",
-               ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
-    cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
-    from . import runs
+        keep.append(f"x-airlock-settings: {settings}")
+    if folder is not None:  # its .env files are read before anything goes out, also by a proxy that was started elsewhere
+        keep.append(f"x-airlock-folder: {quote(folder, safe=_HEADER_SAFE, errors='surrogateescape')}")
+    env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{args.port}", ANTHROPIC_CUSTOM_HEADERS="\n".join(keep))
     # so the dashboards know a session needs the proxy; on macOS/Linux the exec keeps this pid
     marker = runs.register(cfgmod.HOME, args.port, identity)
+    if routes.claude_args(cmd) is None:
+        print(routes.NOT_HELD, file=sys.stderr, flush=True)
+    # a proxy from before an update leaves no marks, and then nothing can be said
+    watched = proxy.get("marks_requests") and routes.asks_something(cmd, env, folder)
+    if watched:
+        routes.watch(cfgmod.HOME)
     try:
         rc = osutil.launch(cmd, env)
+        if watched:  # only on Windows does `run` get here
+            routes.ended(cfgmod.HOME, os.getpid())
+    except SystemExit:  # it couldn't be started, and that has been said
+        runs.note_request(cfgmod.HOME, str(os.getpid()))
+        raise
     finally:
         runs.unregister(marker)
     sys.exit(rc)

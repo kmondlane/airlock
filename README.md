@@ -85,8 +85,14 @@ airlock refuses to send anything: start the Ollama app and try again (`airlock d
 balloon), and paths like `C:\Users\you\code`, `C:/Users/you/code` and `/c/Users/you/code` all
 match.
 
-`run` just sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus a token and an identity header) and
-starts the command. The proxy refuses everything else, web pages included: its answers hold your real
+`run` sets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (plus a token and an identity header) and starts the
+command. Other Claude Code settings can win over that address, so `run` refuses to start when a provider
+switch (Bedrock, Vertex, Foundry and the like) is on or a settings file names another address, and gives
+Claude Code its own address with `--settings`, which holds even if a settings file changes later. Your own
+`--settings` are kept. That works for `claude` and
+`npx @anthropic-ai/claude-code`. A script or shell that starts Claude Code gets the check at the start only, and `run`
+says so. If a session ends and airlock never saw a request from it, `run` says that too. If you must
+go through a company gateway, set `AIRLOCK_UPSTREAM` to its address. The proxy refuses everything else, web pages included: its answers hold your real
 values. The token is in `~/.airlock/token`; to set things up by hand, add
 `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Your normal login works: an API key, or a claude.ai subscription (airlock forwards
 the `Authorization` header untouched).
@@ -246,6 +252,7 @@ never sent, not even masked.
 - `python3 tests/test_shared_port.py`: sessions sharing a port keep their proxy whichever closes first,
   are never filtered under another session's settings, and have their own `.env` values masked from the first request.
 - `python3 tests/test_own_code.py`: airlock runs its own code, whatever Python files the project holds.
+- `python3 tests/test_routes.py`: no setting of Claude Code takes a session past the proxy without `run` saying so.
 - `python3 tests/test_sessions.py`: each session has its own placeholders.
   `python3 tests/test_crossings.py`: what may be in two identities, and what still may not.
 - `python3 tests/test_narrow.py`: ordinary words the local model lists stay readable, and real values beside them stay masked.
@@ -279,7 +286,21 @@ Does not protect against:
   `python -m airlock`, which runs a package called airlock in the current folder instead.
 - **Programs running as you** can read the token (and your files) and use the proxy.
 - **Traffic that skips the proxy**: other apps, and server-side tools such as web search
-  (the query is masked on the way out, but what the server looks up stays on the server).
+  (the query is masked on the way out, but what the server looks up stays on the server). Claude Code's own
+  housekeeping (feature flags, usage events, update checks) also goes straight to Anthropic. In our tests it
+  held no prompt, file content or `.env` value. `/feedback` would send the whole conversation unmasked, so
+  `airlock run` turns it off.
+- **What you set up to send your prompts somewhere**: OpenTelemetry with `OTEL_LOG_USER_PROMPTS`, and hooks of
+  type `http`. They get the real text, at the address you gave.
+- **Sessions that aren't started by `airlock run`**: `claude --cloud`, the desktop and web apps, and background
+  sessions (`claude attach`, the agents view) that you started without it. `run` refuses the first and the last, but the
+  agents view inside a session can still open them. A `claude` that a shell command starts in *another* folder
+  follows that folder's settings.
+- **An organization's managed settings** win over everything airlock sets. `run` reads them when it starts
+  and refuses if they lead elsewhere. It can't see ones that change during a session, or that come from
+  Anthropic's server or a policy helper.
+- **Your own `--settings` with a mistake in it** that makes Claude Code drop the file: airlock's part is dropped with it.
+  Claude Code shows a settings error then. The check at the start still holds.
 - **Over-masking** can make answers vaguer. That's the trade.
 - **Files written by shell commands or other tools** (`cat > file`, MCP servers) aren't checked for
   leftover placeholders. Only Write, Edit, MultiEdit and NotebookEdit are.
@@ -303,6 +324,7 @@ airlock/config.py   config file, identities, proxy token
 airlock/detect.py   rules, .env loader, local-model detector
 airlock/narrow.py   cuts what the local model lists down to the private part
 airlock/engine.py   masking, putting values back (incl. streamed), identity and crossing checks
+airlock/routes.py   keeps Claude Code's other settings from leading a session past the proxy
 airlock/ledger.py   hashed provenance ledger (sqlite), including your exceptions
 airlock/common/     public license texts that never count as a crossing
 airlock/proxy.py    the HTTP proxy (stdlib only)
