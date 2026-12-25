@@ -29,8 +29,9 @@ You need Python 3.10+, [Ollama](https://ollama.com) and Claude Code. airlock has
 
 ```sh
 # no pipx yet? Ubuntu or Debian: sudo apt install pipx    macOS: brew install pipx
+# then: pipx ensurepath, and open a new terminal
 pipx install git+https://github.com/kmondlane/airlock@v0.3.0
-ollama pull qwen2.5:3b                                  # the local model (any small instruct model works)
+ollama pull qwen2.5:3b                                  # the local model (not for commercial use, see below)
 airlock init                                            # which folders are work, which are personal
 airlock doctor                                          # checks everything and says how to fix it
 cd ~/code/some-project && airlock run --monitor -- claude   # first days: log only, change nothing
@@ -38,6 +39,10 @@ airlock report                                          # what it would have mas
 airlock allow "Some Public Name"                        # fix any false positives you see
 cd ~/code/some-project && airlock run -- claude         # then protect for real
 ```
+
+The default model, qwen2.5:3b, comes under [Qwen's research license](https://ollama.com/library/qwen2.5:3b-instruct/blobs/b5c0e5cf74cf):
+for commercial use, ask Qwen for a license or pick another model with `airlock init --model NAME`. It's the only model
+airlock has been tried with.
 
 Starting in monitor mode is optional but recommended: requests go out unchanged while you see
 what airlock would do on your real work. Drop `--monitor` when the report looks right.
@@ -281,6 +286,8 @@ Does not protect against:
   only where it holds a private value, and puts the same placeholder there as in the chat. In a
   first run against the live API (Claude Code 2.1.353) the check kept working. If a later version doesn't take it,
   Claude Code uses its own check or asks you.
+- **Old chats.** Claude Code saves chats on your computer with the real values in them. If you resume one without
+  airlock, they are sent unmasked.
 - **Meaning leaks.** Masking `[[ORG_1]]` doesn't hide what the code does or the shape of the data.
 - **Exfiltration through actions.** File tools get real names back, so a hijacked agent could
   write them somewhere and send the file later. Pair with a tool-call guard (openpet).

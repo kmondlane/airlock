@@ -629,6 +629,8 @@ class Engine:
                 out, pos = [m.group(0)], m.end()
             named = [m for m in _MCP_TOOL.finditer(obj, pos) if f"\nmcp__{m.group(0).split('__')[1]}__" in tools]
             private = detect.rule_spans(obj) if named else []
+            if private:  # found by the words around it: known by its value once the text is cut up
+                self.redact(obj, ctx)
             for m in named:
                 if not any(s.start < m.end() and m.start() < s.end for s in private):
                     out += [self.redact(obj[pos:m.start()], ctx), m.group(0)]

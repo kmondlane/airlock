@@ -148,6 +148,9 @@ class FieldsOutsideTheChat(unittest.TestCase):
             {"allow": [f"mcp__crm__{KEY}", f"mail mcp__crm__{MAIL}", "Bash(token=mcp__crm__Zx9qLm42PwTr81 run)"]}])
         for private in (KEY, MAIL, "Zx9qLm42PwTr81"):  # glued to a tool's name, but not a name
             self.assertNotIn(private, json.dumps(body))
+        for text in ("mcp__crm__api_key=Xk9vQ2mZ7pL4tR8w", "use mcp__crm__token: Xk9vQ2mZ7pL4tR8w here"):
+            body, _ = ask(engine(), [user("hi")], tools=[{"name": "mcp__crm__find"}], safeguards=[{"allow": [text]}])
+            self.assertNotIn("Xk9vQ2mZ7pL4tR8w", json.dumps(body))  # only the name before it gives it away
         body, _ = ask(e, [user("hi")], safeguards=[copy.deepcopy(rules)])  # no such tool: nothing to match
         self.assertNotIn("northwind", json.dumps(body))
 

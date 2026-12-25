@@ -4,6 +4,8 @@ airlock keeps private details on your machine when you use Claude Code, and keep
 
 ## Install
 
+You need Python 3.10 or newer, [pipx](https://pipx.pypa.io), [Ollama](https://ollama.com) and Claude Code.
+
 ```sh
 pipx install git+https://github.com/kmondlane/airlock@v0.3.0
 ollama pull qwen2.5:3b
@@ -17,7 +19,7 @@ airlock run -- claude              # protected
 
 ## Before you upgrade
 
-- **Only sessions started with `airlock run` get through.** Each request needs the token in `~/.airlock/token`, which `airlock run` passes for you. If you point Claude Code at the proxy by hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS`. Web pages, and any Host but 127.0.0.1, localhost and ::1, are refused.
+- **Only sessions started with `airlock run` get through.** Each request needs the token in `~/.airlock/token`, which `airlock run` passes for you. If you point Claude Code at the proxy by hand, add `x-airlock-token: <token>` to `ANTHROPIC_CUSTOM_HEADERS` and start the proxy yourself with `airlock serve`. Web pages, and any Host but 127.0.0.1, localhost and ::1, are refused.
 - **Monitor mode needs its flag.** With `"mode": "monitor"` in the config, `airlock run` stops unless you add `--monitor`, so you can't work unprotected without knowing it.
 - **Sessions share a proxy only with the same settings.** If another session's proxy on the port has other settings, `airlock run` stops and says so. `airlock run --port N -- claude` gives the session its own.
 - **airlock covers the Anthropic API only, and now says so.** `airlock run` doesn't start when Claude Code is set to use Bedrock, Vertex, Foundry or another provider, or when a settings file names another API address. Behind a company gateway, set `AIRLOCK_UPSTREAM` to its address. `claude --cloud`, `--desktop`, `attach` and `agents` are refused too, and `/feedback` is off in an airlock session.
@@ -27,7 +29,7 @@ airlock run -- claude              # protected
 ## What's new
 
 **A dashboard you can run your day from**
-- `ui/` is a local dashboard on 127.0.0.1:8790: proxy and model status, requests, crossings, identities and settings. You can start and stop the proxy there and import note-taker exports. It never shows a private value. It needs Node 22.5 or newer; see `ui/README.md`.
+- `ui/` is a local dashboard on 127.0.0.1:8790: proxy and model status, requests, crossings, identities and settings. You can start and stop the proxy there and import note-taker exports. It never shows a value that airlock masked; its Identities page shows the lists you wrote yourself. It isn't part of the pipx install: clone the repo. It needs Node 22.5 or newer; see `ui/README.md`.
 - The simpler `airlock dashboard` still works without Node.
 - Both say what is really going on: whether the proxy is running, only monitoring, or not needed right now, and what happened to requests the local model failed on.
 
@@ -77,12 +79,12 @@ airlock run -- claude              # protected
 
 ## Known limits
 
-- **It doesn't catch everything.** The rules catch known formats of keys and tokens, emails, phone numbers, cards and common names. The local model finds other names and misses some, and text it reads can talk it out of masking. Put what matters in a `.env` file or on your list: those are matched exactly.
+- **It doesn't catch everything.** The rules catch known formats of keys and tokens, emails, phone numbers, cards and common names. The local model finds other names and misses some, and text it reads can talk it out of masking. Put what matters in a `.env` file or on your list: those are matched exactly (in `.env`: values of 6 characters or more that aren't plain numbers).
 - **It also masks some ordinary words.** A list of field names can teach it one, such as `version`, and then that word is masked in later requests too. `airlock allow WORD` stops that.
 - **The default model isn't for commercial use.** qwen2.5:3b comes under [Qwen's research license](https://ollama.com/library/qwen2.5:3b-instruct/blobs/b5c0e5cf74cf). For commercial use, ask Qwen for a license or choose another model with `airlock init --model NAME`. airlock has only been tried with qwen2.5:3b.
 - **Old chats hold the real values.** Claude Code saves chats on your computer with the real values in them. If you resume one without airlock, they are sent unmasked.
 - **Auto mode's own check.** Anthropic asks proxies to pass its field unchanged. airlock changes it only where it holds a private value. The check kept working in our run against the live API. If a later version refuses the changed field, Claude Code uses its own check or asks you.
-- **What airlock doesn't cover:** an organization's managed settings that change during a session, a script that starts Claude Code (checked at the start only), a `claude` that a shell command starts in another folder, and prompts you export yourself through OpenTelemetry or `http` hooks. The README has the full list.
+- **What airlock doesn't cover:** an organization's managed settings that change during a session, a script that starts Claude Code (checked at the start only), a `claude` that a shell command starts in another folder, and prompts you export yourself through OpenTelemetry or `http` hooks. The README has more.
 - **Files written by shell commands or MCP servers** aren't checked for leftover placeholders.
 - **Tested with** real Claude Code against a stand-in API, the offline tests on Linux, macOS and Windows, and Ollama with qwen2.5:3b on Windows. Against the live API there was one short auto mode session, on Windows with Claude Code 2.1.353 and the local model off: none of the made-up private values left the computer.
 
