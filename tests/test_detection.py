@@ -4,20 +4,24 @@
 
 Covers: a local model that answers "unsure" on plain text no longer blocks it (unless
 on_model_unsure is "block"); the audit log says whether the model really checked the text;
-second-person names in notes are masked by the rules alone; AI model names in commit
+second-person names in notes are masked by the rules alone; keys of many services are masked; AI model names in commit
 trailers are left alone. All names here are made up.
 """
 import json
+import random
+import string
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from airlock import config as cfgmod, detect, engine  # noqa: E402
+from airlock import config as cfgmod, detect, engine, keys  # noqa: E402
 
 
 class StubModel(detect.LocalModel):
@@ -130,6 +134,86 @@ class ModelNames(unittest.TestCase):
         text = "Fix retry loop\n\n" + self.TRAILER
         self.assertEqual(eng.redact(text, engine.Ctx(identity="work"), use_llm=True), text)
 
+
+class KeyFormats(unittest.TestCase):
+    """The patterns from Gitleaks. Every key here is random and made while the test runs."""
+
+    def setUp(self):
+        self.rnd = random.Random(8301)
+
+    def some(self, n, letters=string.ascii_letters + string.digits):
+        return "".join(self.rnd.choice(letters) for _ in range(n))
+
+    def masked(self, text):
+        for s in reversed(detect.resolve(detect.rule_spans(text))):
+            text = text[:s.start] + "[[" + s.type + "_1]]" + text[s.end:]
+        return text
+
+    def test_keys_with_a_mark_of_their_own(self):
+        low, hexa, up = string.ascii_lowercase + string.digits, "0123456789abcdef", string.ascii_uppercase + string.digits
+        some = self.some
+        marks = {
+            "dp.pt.": some(43), "dt0c01.": some(24, up) + "." + some(64, up), "glsa_": some(32) + "_" + some(8, hexa),
+            "PMAK-": some(24, hexa) + "-" + some(34, hexa), "pul-": some(40, hexa), "hvs.": some(95), "pplx-": some(48),
+            "rubygems_": some(48, hexa), "shippo_live_": some(40, hexa), "xkeysib-": some(64, hexa) + "-" + some(16),
+            "sntryu_": some(64, hexa), "AKCp": some(69), "CLOJARS_": some(60, low), "LTAI": some(20), "sha256~": some(43)}
+        for mark, rest in marks.items():
+            key = mark + rest
+            for text in (f"it says {key} there", f'  "value": "{key}",', f"[{key}]", f"use {key}, then go on",
+                         f'\\"{key}\\"', key, f"{key}\n"):
+                with self.subTest(text=text):
+                    sent = self.masked(text)
+                    self.assertNotIn(rest[:12], sent)
+                    self.assertNotIn(rest[-12:], sent)
+
+    def test_keys_known_by_the_name_beside_them(self):
+        low = string.ascii_lowercase + string.digits
+        named = {"DATADOG_APP": self.some(40, low), "cloudflare": self.some(40, low), "netlify": self.some(43),
+                 "heroku_id": "-".join(self.some(n, "0123456789abcdef") for n in (8, 4, 4, 4, 12))}
+        for name, key in named.items():
+            for text in (f'{name} = "{key}"', f"{name}: {key}\n", f'"{name}": "{key}"'):
+                with self.subTest(text=text):
+                    self.assertNotIn(key, self.masked(text))
+            self.assertIn(key, self.masked(f"the file is {key}"), "without the name it can be anything")
+
+    def test_stand_ins_are_not_keys(self):
+        for text in ("heroku = 00000000-0000-1000-8000-000000000000", "datadog: " + "x" * 40,
+                     'cloudflare = "[[TOKEN_1]]"', "netlify = " + "0" * 43):
+            self.assertEqual([s for s in detect.rule_spans(text) if s.type in ("KEY", "TOKEN")], [], text)
+
+    def test_go_syntax_becomes_python_syntax(self):
+        for go, py in {
+                r"\b(p8e-(?i)[a-z]{3})x": r"\b(p8e-(?i:[a-z]{3}))x", r"(?i)a|b": r"(?i:a)|(?i:b)",
+                r"x(a(?i)b|c)d|e": r"x(a(?i:b)|(?i:c))d|e", r"[[:alnum:]_]+\z": r"[0-9A-Za-z_]+\Z",
+                r"[^][|$]$": r"[^]\[|$]\Z", r"\$(?i:q(?-i:R))": r"\$(?i:q(?-i:R))"}.items():
+            self.assertEqual(keys.to_python(go), py, go)
+
+    def test_every_pattern_works_and_says_where_it_is_from(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            warnings.simplefilter("error", DeprecationWarning)
+            for rule in keys.RULES:
+                rule.pattern, rule._allow, rule.keywords[0]
+        data = Path(detect.__file__).parent / "data"
+        self.assertRegex(json.loads((data / "gitleaks_rules.json").read_text(encoding="utf-8"))["version"], r"^v\d+\.")
+        self.assertIn("MIT License", (data / "gitleaks_LICENSE.txt").read_text(encoding="utf-8"))
+
+    def test_long_text_made_of_their_own_words_is_fast(self):
+        words = " ".join(k + end for rule in keys.RULES for k in rule.keywords for end in ("", "=", "a1b2" * 9))
+        text = (words * (300_000 // len(words) + 1))[:300_000]
+        t0 = time.perf_counter()
+        detect.rule_spans(text)
+        self.assertLess(time.perf_counter() - t0, 20)
+
+    def test_python_library_has_no_keys(self):
+        found = {}
+        names = {rule.id for rule in keys.RULES}
+        for f in sorted(Path(json.__file__).parent.parent.glob("*.py")):
+            spans = [s.value for s in detect.rule_spans(f.read_text(encoding="utf-8", errors="replace"))
+                     if s.source in names]
+            if spans:
+                found[f.name] = spans
+        self.assertEqual(found, {})
 
 
 class IdentityFromRequest(unittest.TestCase):

@@ -21,6 +21,7 @@ New
 Safer
 - Write, Edit, MultiEdit and NotebookEdit calls that still hold a secret's placeholder are refused, with the reason given to the model, so a placeholder never lands in your files.
 - The local model's replies must have the exact expected shape; a model on this machine is called directly, never through HTTP_PROXY or the Windows system proxy.
+- Keys and tokens of many more services are masked, with patterns from [Gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 (MIT). They ship with airlock as data: nothing more to install, and nothing is looked up online.
 - About 25 more secret formats, cut-off private keys, `Authorization` headers and short passwords are caught; secrets stay placeholders inside links, image addresses and HTML tags.
 - The local model now also reads CLAUDE.md, rules, memory, commits and messages sent mid-turn (with `skip_harness_text_in_model` off) and what you type after a slash command; a made-up `<system-reminder>` in a file no longer hides text from it.
 - `.env` files in subfolders and in the session's folder are loaded, and a value with a comment after it (`LOGIN=abc # prod`) is also known without the comment; token counts get the same cross-identity check as messages; every refused request is in the audit log.
